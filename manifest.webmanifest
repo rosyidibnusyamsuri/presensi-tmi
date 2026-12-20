@@ -1,7 +1,7 @@
 {
-  "name": "Presensi Guru TMI Hidayatunnajah",
+  "name": "Presensi Guru TMI An-Najah",
   "short_name": "Presensi TMI",
-  "description": "Presensi online guru TMI Hidayatunnajah",
+  "description": "Presensi online guru TMI An-Najah",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

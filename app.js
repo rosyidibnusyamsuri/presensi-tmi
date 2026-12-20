@@ -53,6 +53,31 @@ const menitSekarang = () => { const [h, m] = fmtJam(nowMs(), false).split(':').m
 const hm = s => { const p = String(s).split(':'); return Number(p[0]) * 60 + Number(p[1] || 0); };
 const inisial = n => String(n || '?').replace(/[^\p{L}\s]/gu, '').trim().split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase() || '?';
 const awalBulan = () => fmtTgl(nowMs()).slice(0, 8) + '01';
+const JN = { Hadir: 'Masuk', Bimbel: 'Bimbel', Pulang: 'Pulang', Izin: 'Izin', Sakit: 'Sakit', 'Tugas Luar': 'Tugas Luar' };
+const lbl = j => JN[j] || j;
+const HARI = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+const namaHari = t => HARI[new Date(t + 'T05:00:00Z').getUTCDay()];
+const tglId = t => t.split('-').reverse().join('-');
+function ringkasEntri(x) {
+  if (x.jenis === 'Hadir') return `Masuk jam ke-${x.jam_ke}`;
+  if (x.jenis === 'Bimbel') return `Bimbel: ${x.keterangan}`;
+  if (x.jenis === 'Pulang') return 'Pulang';
+  return x.jenis + (x.keterangan ? ': ' + x.keterangan : '');
+}
+function grupHari(list) {
+  const m = {}; list.forEach(x => (m[x.tanggal] = m[x.tanggal] || []).push(x));
+  return Object.keys(m).sort().reverse().map(t => ({ t, items: m[t].sort((a, b) => a.jam < b.jam ? -1 : 1) }));
+}
+function fitNames() {   // kecilkan huruf supaya nama muat satu baris selebar layar
+  document.querySelectorAll('.fit').forEach(el => {
+    el.style.fontSize = ''; let fs = parseFloat(getComputedStyle(el).fontSize);
+    while (el.scrollWidth > el.clientWidth + 1 && fs > 10) { fs -= 0.5; el.style.fontSize = fs + 'px'; }
+  });
+}
+function loadXLSX() {
+  if (window.XLSX) return Promise.resolve();
+  return new Promise((res, rej) => { const el = document.createElement('script'); el.src = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js'; el.onload = res; el.onerror = () => rej({ message: 'Gagal memuat pustaka Excel. Cek internet.' }); document.head.appendChild(el); });
+}
 
 let toastT;
 function toast(msg, ms = 3200) {
@@ -92,7 +117,7 @@ async function api(action, data = {}, opts = {}) {
 /* ---------- sesi ---------- */
 function terapkanSesi(r, simpanToken) {
   if (simpanToken) { S.token = r.token; LS.set('tk', r.token); }
-  S.user = r.user; S.cfg = r.config; S.today = r.hari_ini || null;
+  S.user = r.user; S.cfg = r.config; S.today = r.hari_ini || [];
   if (r.waktu) S.offset = r.waktu - Date.now();
   LS.set('usr', JSON.stringify(r.user)); LS.set('cfg', JSON.stringify(r.config));
   setTimeout(syncAvatar, 0);
@@ -107,31 +132,39 @@ async function syncAvatar() {
   } catch (e) { /* diam */ }
 }
 function keluarLokal(msg) {
-  S.token = ''; S.user = null; S.view = 'login'; S.tab = 'home'; S.today = null; S.ab = null;
+  S.token = ''; S.user = null; S.view = 'login'; S.tab = 'home'; S.today = []; S.ab = null;
   LS.del('tk'); LS.del('usr');
   render(); if (msg) toast(msg);
 }
 
 /* ---------- lokasi ---------- */
-function ambilLokasi(onUpdate) {
+function ambilLokasi(onUpdate, cek) {
+  // cek(coords) → true bila posisi sudah memenuhi syarat presensi. Berhenti lebih cepat saat sudah valid.
   return new Promise((resolve, reject) => {
     if (!('geolocation' in navigator)) return reject({ code: 0 });
-    let best = null, lastErr = null, done = false;
+    let best = null, valid = null, lastErr = null, done = false, fb = false;
     const t0 = Date.now();
+    const take = p => {
+      if (!best || p.coords.accuracy < best.coords.accuracy) best = p;
+      if (cek && cek(p.coords) && (!valid || p.coords.accuracy < valid.coords.accuracy)) valid = p;
+      onUpdate && onUpdate(best.coords.accuracy);
+    };
     const fin = err => {
       if (done) return; done = true; clearInterval(iv); navigator.geolocation.clearWatch(wid);
-      best ? resolve({ lat: best.coords.latitude, lng: best.coords.longitude, acc: best.coords.accuracy }) : reject(err || lastErr || { code: 3 });
+      const pick = valid || best;
+      pick ? resolve({ lat: pick.coords.latitude, lng: pick.coords.longitude, acc: pick.coords.accuracy }) : reject(err || lastErr || { code: 3 });
     };
     const wid = navigator.geolocation.watchPosition(p => {
-      if (!best || p.coords.accuracy < best.coords.accuracy) best = p;
-      onUpdate && onUpdate(best.coords.accuracy);
-      if (best.coords.accuracy <= 25) fin();
-    }, e => { lastErr = e; if (e.code === 1) fin(e); }, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+      take(p);
+      if (best.coords.accuracy <= 20 || (valid && Date.now() - t0 >= 2000)) fin();
+    }, e => { lastErr = e; if (e.code === 1) fin(e); }, { enableHighAccuracy: true, maximumAge: 0, timeout: 30000 });
     const iv = setInterval(() => {
       const el = Date.now() - t0;
-      if (best && el >= 12000) fin();
-      else if (el >= 28000) fin();
-    }, 400);
+      if (!best && !fb && el >= 6000) {      // GPS belum dapat (di dalam gedung) → coba lokasi jaringan/Wi-Fi
+        fb = true; navigator.geolocation.getCurrentPosition(take, e => { lastErr = lastErr || e; }, { enableHighAccuracy: false, maximumAge: 60000, timeout: 12000 });
+      }
+      if (best && el >= 10000) fin(); else if (el >= 30000) fin();
+    }, 300);
   });
 }
 function jarakM(a, b, c, d) {
@@ -158,6 +191,34 @@ function peringatanBrowser() {
   return `<div class="alert warn mt"><b>Anda membuka lewat aplikasi lain (WhatsApp/Instagram/dll).</b> Browser bawaan aplikasi tersebut sering memblokir lokasi dan kamera.
     Buka tautan ini di <b>${IS_IOS ? 'Safari' : 'Chrome'}</b>: ketuk menu ⋯ → <i>Buka di browser</i>, atau
     <button class="btn sm soft" data-act="salin" style="margin-top:6px">Salin tautan</button></div>`;
+}
+
+/* ---------- kamera selfie dalam aplikasi (sudut lebar) ---------- */
+let KAM = null;
+async function bukaKamera() {
+  if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) return $('#foto').click();
+  try {
+    const st = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'user', width: { ideal: 1920 }, height: { ideal: 1440 } } });
+    const tr = st.getVideoTracks()[0]; let zoom = null;
+    try { const cp = tr.getCapabilities ? tr.getCapabilities() : {}; if (cp.zoom && cp.zoom.max > cp.zoom.min) zoom = cp.zoom; } catch (e) { /* tidak didukung */ }
+    KAM = { st, tr, zoom };
+    const m = document.createElement('div'); m.id = 'kam'; m.className = 'kam';
+    m.innerHTML = `<video id="kamv" autoplay playsinline muted></video>
+      <div class="kamui">${zoom ? `<div class="kamz"><span>Lebar</span><input id="kamz" type="range" min="${zoom.min}" max="${zoom.max}" step="${zoom.step || 0.1}" value="${zoom.min}"><span>Dekat</span></div>` : ''}
+        <div class="row"><button class="btn ghost grow" data-act="kameraTutup">Batal</button><button class="btn grow" data-act="kameraAmbil">Ambil foto</button></div>
+        <button class="btn sm ghost block mt" data-act="kameraBawaan">Pakai kamera bawaan HP</button></div>`;
+    document.body.appendChild(m);
+    const v = $('#kamv'); v.srcObject = st; v.play().catch(() => {});
+    if (zoom) { tr.applyConstraints({ advanced: [{ zoom: zoom.min }] }).catch(() => {}); $('#kamz').addEventListener('input', e => tr.applyConstraints({ advanced: [{ zoom: Number(e.target.value) }] }).catch(() => {})); }
+  } catch (e) { kameraTutup(); $('#foto').click(); }       // izin kamera ditolak / tidak ada → kamera bawaan HP
+}
+function kameraTutup() { if (KAM) { KAM.st.getTracks().forEach(t => t.stop()); KAM = null; } const m = $('#kam'); if (m) m.remove(); }
+async function kameraAmbil() {
+  const v = $('#kamv'); if (!v || !v.videoWidth) return toast('Kamera belum siap, tunggu sebentar.');
+  const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight; c.getContext('2d').drawImage(v, 0, 0);
+  const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.92)); kameraTutup();
+  try { S.ab.foto = await kompres(blob, Number(S.cfg && S.cfg.selfie_px) || 960, Number(S.cfg && S.cfg.selfie_kualitas) || 0.7); S.ab.err = ''; } catch (er) { toast(er.message || 'Foto gagal diproses.'); }
+  renderAbsen();
 }
 
 /* ---------- foto ---------- */
@@ -204,16 +265,16 @@ async function simpanProfil(file) {
 function viewLogin() {
   const c = S.chosen;
   $('#app').innerHTML = `<div class="login">
-    <div class="brand"><img src="logo.png" alt="Logo Hidayatunnajah" width="96" height="96"><h1>Presensi Guru</h1><p class="muted">TMI Hidayatunnajah</p></div>
+    <div class="brand"><img src="logo.png" alt="Logo Hidayatunnajah" width="96" height="96"><h1>Presensi Guru</h1><p class="muted">${esc(CFG.INSTANSI || (S.cfg && S.cfg.nama_instansi) || "TMI An-Najah")}</p></div>
     ${peringatanBrowser()}
     <div class="card mt">
       ${c ? `<div class="chosen"><div><b>${esc(c.nama)}</b><div class="small muted">${esc(c.jabatan)}</div></div><button class="btn sm ghost" data-act="ganti">Ganti</button></div>
-        <label class="field"><span>PIN (6 angka)</span><input id="pin" class="inp" type="password" inputmode="numeric" autocomplete="current-password" maxlength="8" placeholder="••••••"></label>
+        <label class="field"><span>PIN / kata sandi</span><input id="pin" class="inp" type="password" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="20" placeholder="PIN Anda"></label>
         <button class="btn block mt" data-act="login">Masuk</button>
         <p class="small muted center mt">Setelah masuk, Anda tetap login di perangkat ini.</p>`
       : `<label class="field" style="margin-top:0"><span>Cari nama Anda</span><input id="q" class="inp" type="search" autocomplete="off" placeholder="Ketik sebagian nama…" value="${esc(S.q)}"></label>
         <div id="hasil"></div>
-        ${S.guruList.length ? '' : '<p class="small muted mt">Memuat daftar nama…</p>'}`}
+        ${S.guruList.length ? '' : (S.listErr ? `<div class="alert bad mt"><b>Tidak bisa memuat daftar nama.</b><br>${esc(S.listErr)}<br><button class="btn sm soft" style="margin-top:8px" data-act="muatUlang">Coba lagi</button></div>` : '<p class="small muted mt">Memuat daftar nama…</p>')}`}
     </div>
     <p class="small center mt2">${c ? '' : '<a href="#" data-act="cariAdmin">Masuk sebagai Admin</a><br>'}<span class="muted">Lupa PIN? Hubungi admin presensi.</span></p>
   </div>`;
@@ -228,12 +289,12 @@ function renderHasil() {
     : '<p class="small muted mt">Nama tidak ditemukan. Cek ejaan atau hubungi admin.</p>';
 }
 async function muatGuruList() {
-  try { const r = await api('guruList'); S.guruList = r.guru; LS.set('gl', JSON.stringify(r.guru)); if (S.view === 'login' && !S.chosen) { renderHasil(); } } catch (e) { if (S.view === 'login' && !S.guruList.length) toast(e.message); }
+  S.listErr = ''; try { const r = await api('guruList'); S.guruList = r.guru; LS.set('gl', JSON.stringify(r.guru)); if (S.view === 'login' && !S.chosen) viewLogin(); } catch (e) { S.listErr = e.message; if (S.view === 'login' && !S.chosen && !S.guruList.length) viewLogin(); }
 }
 async function doLogin(btn) {
   const pin = ($('#pin').value || '').trim();
   if (!S.chosen) return toast('Pilih nama Anda dulu.');
-  if (!/^\d{4,8}$/.test(pin)) return toast('Isi PIN Anda (angka).');
+  if (!pin) return toast('Isi PIN Anda.');
   busy(btn, true, 'Memeriksa…');
   try {
     const r = await api('login', { guru_id: S.chosen.id, pin, perangkat: deviceLabel() });
@@ -241,7 +302,6 @@ async function doLogin(btn) {
     terapkanSesi(r, true);
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
     S.view = 'main'; S.tab = 'home'; render();
-    if (S.user.pin_diganti === false) setTimeout(() => toast('Tips: ganti PIN awal Anda di menu Akun.', 5000), 800);
   } catch (e) { busy(btn, false); toast(e.message, 4500); const p = $('#pin'); if (p) { p.value = ''; p.focus(); } }
 }
 
@@ -258,7 +318,7 @@ function render() {
   const wide = S.tab === 'admin';
   $('#app').innerHTML = `<div class="shell ${wide ? 'wide' : ''}" id="shell">${tabHtml()}</div>
     <nav class="nav ${wide ? 'wide' : ''}"><div>${tabs.map(t => `<button class="${S.tab === t[0] ? 'on' : ''}" data-act="tab" data-t="${t[0]}">${t[2]}${t[1]}</button>`).join('')}</div></nav>`;
-  afterTab();
+  afterTab(); fitNames();
 }
 function tabHtml() {
   switch (S.tab) {
@@ -276,30 +336,29 @@ function afterTab() {
 const avatarSrc = () => (S.user && LS.get('av:' + S.user.id)) || 'logo.png';
 function header(sub) {
   const u = S.user;
-  return `<div class="top"><div class="row"><img class="lg" src="${avatarSrc()}" alt=""><div class="grow"><h1>${esc(u.nama)}</h1><p>${esc(sub || u.jabatan)}</p></div></div><div class="gold-line"></div></div>`;
+  return `<div class="top"><div class="row"><img class="lg" src="${avatarSrc()}" alt=""><div class="grow"><h1 class="fit">${esc(u.nama)}</h1><p>${esc(sub || u.jabatan)}</p></div></div><div class="gold-line"></div></div>`;
 }
 
 /* ---------- Beranda ---------- */
 function htmlHome() {
-  const t = S.today, cfg = S.cfg;
+  const list = S.today || [], cfg = S.cfg;
+  const adaMasuk = list.some(x => x.jenis === 'Hadir' || x.jenis === 'Bimbel');
   let status;
-  if (t) {
-    const cls = t.jenis === 'Hadir' ? (t.status === 'Terlambat' ? 'warn' : '') : (t.jenis === 'Sakit' ? 'bad' : 'warn');
-    status = `<div class="status ${cls}"><div class="ico">${ICON.check}</div><div class="grow"><b style="font-size:1.1rem">Presensi tercatat</b><div class="muted small">${esc(t.jenis)} · pukul ${esc(t.jam)} WIB</div></div></div>
-      <dl class="kv">
-        <dt>Jenis</dt><dd>${esc(t.jenis)}</dd>
-        ${t.jenis === 'Hadir' ? `<dt>Mulai mengajar</dt><dd>Jam ke-${esc(t.jam_ke)}</dd><dt>Status</dt><dd><span class="pill ${t.status === 'Terlambat' ? 'warn' : ''}">${esc(t.status)}${t.status === 'Terlambat' ? ' (' + esc(t.telat_menit) + ' mnt)' : ''}</span></dd><dt>Jarak dari titik</dt><dd>${esc(t.jarak)} m</dd>` : `<dt>Keterangan</dt><dd>${esc(t.keterangan)}</dd>`}
-      </dl>`;
+  if (list.length) {
+    status = `<div class="status"><div class="ico">${ICON.check}</div><div class="grow"><b style="font-size:1.1rem">Presensi hari ini</b><div class="muted small">${list.length} catatan tersimpan</div></div></div>
+      <div class="list tl">${list.map(x => `<div><div class="grow"><b>${esc(ringkasEntri(x))}</b>${x.jarak !== '' && x.jarak != null ? `<div class="small muted">${esc(x.jarak)} m dari titik</div>` : ''}</div>
+        <div style="text-align:right"><div class="mono"><b>${esc(x.jam)}</b></div>${pillJenis(x)}</div></div>`).join('')}</div>`;
   } else {
-    status = `<div class="status idle"><div class="ico">${ICON.clock}</div><div class="grow"><b style="font-size:1.1rem">Belum presensi hari ini</b><div class="muted small">Cukup sekali, saat Anda mulai masuk mengajar.</div></div></div>
-      <button class="btn block mt" data-act="mulaiAbsen">${ICON.pin} Presensi Sekarang</button>`;
+    status = `<div class="status idle"><div class="ico">${ICON.clock}</div><div class="grow"><b style="font-size:1.1rem">Belum presensi hari ini</b><div class="muted small">Tekan Masuk saat mulai mengajar.</div></div></div>`;
   }
+  const tombol = `<div class="row mt"><button class="btn grow" data-act="mulaiAbsen" data-j="Hadir">${ICON.pin} ${adaMasuk ? 'Masuk lagi' : 'Masuk'}</button><button class="btn grow gold" data-act="mulaiAbsen" data-j="Pulang">Pulang</button></div>
+    <div class="row mt"><button class="btn grow ghost" data-act="mulaiAbsen" data-j="Bimbel">Masuk bimbel</button><button class="btn grow ghost" data-act="mulaiAbsen" data-j="Izin">Izin / Sakit</button></div>`;
   const geser = Math.abs(S.offset) > 120000 ? `<div class="alert warn mt"><b>Jam HP Anda tidak sesuai</b> (selisih ${Math.round(Math.abs(S.offset) / 60000)} menit). Presensi memakai jam server, bukan jam HP.</div>` : '';
   const pasang = (IS_IOS && !STANDALONE && !LS.get('hidepasang')) ? `<div class="alert mt"><b>Agar tetap login di iPhone:</b> ketuk tombol Bagikan <b>⬆︎</b> di Safari → <b>Tambah ke Layar Utama</b>, lalu buka aplikasi dari ikon itu.
     <div style="margin-top:8px"><button class="btn sm soft" data-act="tutupPasang">Mengerti</button></div></div>` : '';
   return `${header()}<div class="pull"><div class="card">
       <div class="clock mono" id="clk">--:--:--</div><div class="muted" id="tgl">${esc(fmtHari(nowMs()))}</div></div>
-      <div class="card">${status}</div>${geser}${pasang}${peringatanBrowser()}</div>
+      <div class="card">${status}${tombol}</div>${geser}${pasang}${peringatanBrowser()}</div>
       <div class="page"><p class="small muted center">${esc(cfg ? cfg.nama_instansi : '')} · v${esc(CFG.VERSI)}</p></div>`;
 }
 let clkIv;
@@ -314,22 +373,41 @@ function htmlRiwayat() {
   const r = S.riw; if (!r.bulan) r.bulan = fmtTgl(nowMs()).slice(0, 7);
   let body = '<p class="muted center mt2"><span class="spin"></span></p>';
   if (r.list) {
-    const hadir = r.list.filter(x => x.jenis === 'Hadir').length, tl = r.list.filter(x => x.status === 'Terlambat').length;
-    body = `<div class="stats"><div class="stat g"><b>${hadir}</b><span>Hadir</span></div><div class="stat w"><b>${tl}</b><span>Terlambat</span></div><div class="stat i"><b>${r.list.length - hadir}</b><span>Izin/Sakit/TL</span></div></div>
-      <div class="card mt list">${r.list.length ? r.list.map(x => `<div><div class="grow"><b>${esc(tglIndo(x.tanggal))}</b><div class="small muted">${esc(x.jenis)}${x.jenis === 'Hadir' ? ' · jam ke-' + esc(x.jam_ke) : ''}${x.keterangan ? ' · ' + esc(x.keterangan) : ''}</div></div>
-        <div style="text-align:right"><div class="mono"><b>${esc(String(x.jam).slice(0, 5))}</b></div>${pillJenis(x)}</div></div>`).join('') : '<p class="muted center">Belum ada data bulan ini.</p>'}</div>`;
+    const hari = new Set(r.list.filter(x => x.jenis === 'Hadir' || x.jenis === 'Bimbel').map(x => x.tanggal)).size;
+    const sesi = r.list.filter(x => x.jenis === 'Hadir').length, tl = r.list.filter(x => x.status === 'Terlambat').length;
+    const lain = new Set(r.list.filter(x => ['Izin', 'Sakit', 'Tugas Luar'].includes(x.jenis)).map(x => x.tanggal + x.jenis)).size;
+    body = `<div class="stats four"><div class="stat g"><b>${hari}</b><span>Hari hadir</span></div><div class="stat"><b>${sesi}</b><span>Sesi masuk</span></div><div class="stat w"><b>${tl}</b><span>Terlambat</span></div><div class="stat i"><b>${lain}</b><span>Izin/Sakit/TL</span></div></div>
+      ${r.list.length ? '<button class="btn block gold mt" data-act="unduhRiwayat">Unduh laporan bulan ini (Excel)</button>' : ''}
+      ${grupHari(r.list).map(g => `<div class="card mt"><b>${esc(tglIndo(g.t))}</b><div class="list tl">${g.items.map(x => `<div><div class="mono jam"><b>${esc(x.jam)}</b></div>
+        <div class="grow"><div>${esc(ringkasEntri(x))}</div>${x.jarak !== '' && x.jarak != null ? `<div class="small muted">${esc(x.jarak)} m dari titik</div>` : ''}</div>${pillJenis(x)}</div>`).join('')}</div></div>`).join('')}
+      ${r.list.length ? '' : '<p class="muted center mt2">Belum ada data bulan ini.</p>'}`;
   }
-  return `${header('Riwayat presensi')}<div class="pull"><div class="card"><label class="field" style="margin:0"><span>Bulan</span><input class="inp" type="month" id="bln" value="${esc(r.bulan)}"></label></div></div><div class="page">${body}</div>`;
+  return `${header('Laporan saya')}<div class="pull"><div class="card"><label class="field" style="margin:0"><span>Bulan</span><input class="inp" type="month" id="bln" value="${esc(r.bulan)}"></label></div></div><div class="page">${body}</div>`;
 }
 function pillJenis(x) {
-  if (x.jenis === 'Hadir') return x.status === 'Terlambat' ? `<span class="pill warn">Terlambat ${esc(x.telat_menit)}m</span>` : '<span class="pill">Hadir</span>';
+  if (x.jenis === 'Hadir') return x.status === 'Terlambat' ? `<span class="pill warn">Terlambat ${esc(x.telat_menit)}m</span>` : '<span class="pill">Tepat waktu</span>';
+  if (x.jenis === 'Bimbel') return '<span class="pill info">Bimbel</span>';
+  if (x.jenis === 'Pulang') return '<span class="pill gray">Pulang</span>';
   return `<span class="pill ${x.jenis === 'Sakit' ? 'bad' : 'info'}">${esc(x.jenis)}</span>`;
 }
 async function muatRiwayat() {
   S.riw.loading = true;
   try { const r = await api('riwayat', { bulan: S.riw.bulan }); S.riw.list = r.riwayat; }
   catch (e) { S.riw.list = []; toast(e.message); }
-  S.riw.loading = false; if (S.tab === 'riwayat') { $('#shell').innerHTML = htmlRiwayat(); }
+  S.riw.loading = false; if (S.tab === 'riwayat') { $('#shell').innerHTML = htmlRiwayat(); fitNames(); }
+}
+async function unduhRiwayat(btn) {
+  busy(btn, true, 'Menyiapkan…');
+  try {
+    await loadXLSX();
+    const rows = S.riw.list.slice().sort((a, b) => (a.tanggal + a.jam) < (b.tanggal + b.jam) ? -1 : 1)
+      .map(x => [tglId(x.tanggal), namaHari(x.tanggal), lbl(x.jenis), x.jenis === 'Hadir' ? 'Jam ke-' + x.jam_ke : (x.keterangan || ''), x.jam, x.status === '-' ? '' : x.status, x.telat_menit || '', x.jarak === '' ? '' : x.jarak, x.akurasi === '' ? '' : x.akurasi]);
+    const ws = XLSX.utils.aoa_to_sheet([['Tanggal', 'Hari', 'Jenis', 'Keterangan', 'Jam (HH:MM:SS)', 'Status', 'Terlambat (menit)', 'Jarak (m)', 'Akurasi GPS (m)'], ...rows]);
+    ws['!cols'] = [{ wch: 12 }, { wch: 9 }, { wch: 11 }, { wch: 26 }, { wch: 15 }, { wch: 13 }, { wch: 16 }, { wch: 10 }, { wch: 15 }];
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Laporan Saya');
+    XLSX.writeFile(wb, `Laporan_Presensi_${S.user.nama.replace(/[^\p{L}\p{N}]+/gu, '_').slice(0, 40)}_${S.riw.bulan}.xlsx`);
+  } catch (e) { toast(e.message || 'Gagal membuat Excel.'); }
+  busy(btn, false);
 }
 
 /* ---------- Akun ---------- */
@@ -359,14 +437,14 @@ function modalPanduan() {
     <button class="btn block mt" data-act="closeModal">Tutup</button>`);
 }
 function modalPin() {
-  modal(`<h2>Ganti PIN</h2><label class="field"><span>PIN lama</span><input id="pl" class="inp" type="password" inputmode="numeric" maxlength="8" autocomplete="current-password"></label>
-    <label class="field"><span>PIN baru (6 angka)</span><input id="pb" class="inp" type="password" inputmode="numeric" maxlength="6" autocomplete="new-password"></label>
-    <label class="field"><span>Ulangi PIN baru</span><input id="pb2" class="inp" type="password" inputmode="numeric" maxlength="6" autocomplete="new-password"></label>
+  modal(`<h2>Ganti PIN</h2><label class="field"><span>PIN lama</span><input id="pl" class="inp" type="password" maxlength="20" autocomplete="current-password" autocapitalize="off"></label>
+    <label class="field"><span>PIN baru (minimal 4 karakter)</span><input id="pb" class="inp" type="password" maxlength="20" autocomplete="new-password" autocapitalize="off"></label>
+    <label class="field"><span>Ulangi PIN baru</span><input id="pb2" class="inp" type="password" maxlength="20" autocomplete="new-password" autocapitalize="off"></label>
     <div class="row mt"><button class="btn ghost grow" data-act="closeModal">Batal</button><button class="btn grow" data-act="simpanPin">Simpan</button></div>`);
 }
 async function simpanPin(btn) {
   const l = $('#pl').value, b = $('#pb').value, b2 = $('#pb2').value;
-  if (!/^\d{6}$/.test(b)) return toast('PIN baru harus 6 angka.');
+  if (b.length < 4 || /\s/.test(b)) return toast('PIN baru minimal 4 karakter, tanpa spasi.');
   if (b !== b2) return toast('Ulangi PIN tidak sama.');
   busy(btn, true, 'Menyimpan…');
   try { await api('gantiPin', { pin_lama: l, pin_baru: b }); S.user.pin_diganti = true; closeModal(); toast('PIN berhasil diganti.'); }
@@ -386,14 +464,37 @@ async function tesLokasi(btn) {
 /* ======================================================================
    LAYAR PRESENSI
    ====================================================================== */
+const PERLU_LOK = ['Hadir', 'Bimbel', 'Pulang'];
+const SEG = ['Hadir', 'Bimbel', 'Pulang', 'Izin', 'Sakit', 'Tugas Luar'];
+function perluFoto(j) { const c = S.cfg; return (j === 'Hadir' || j === 'Bimbel') ? c.selfie_wajib !== 'T' : (j === 'Pulang' ? c.selfie_pulang === 'Y' : false); }
+function posValid(co) {
+  const c = S.cfg, d = jarakM(co.latitude, co.longitude, c.lat, c.lng);
+  return co.accuracy <= c.maks_akurasi && d <= c.radius + Math.min(co.accuracy, c.toleransi_lokasi || 0);
+}
+const lokOk = a => a.posState === 'ok' && a.pos.acc <= S.cfg.maks_akurasi && a.dist <= S.cfg.radius + Math.min(a.pos.acc, S.cfg.toleransi_lokasi || 0);
+function siapAbsen() {
+  const a = S.ab; if (!a || a.sending) return false;
+  const j = a.jenis;
+  if (PERLU_LOK.includes(j) && !lokOk(a)) return false;
+  if (perluFoto(j) && !a.foto) return false;
+  if (j !== 'Hadir' && j !== 'Pulang' && !a.ket.trim()) return false;
+  return true;
+}
 function autoJamKe() {
   const m = menitSekarang(), j = (S.cfg && S.cfg.jam) || [];
   for (const s of j) if (m < hm(s.e)) return s.k;
   return 9;
 }
-function mulaiAbsen() {
-  S.ab = { jenis: 'Hadir', pos: null, posState: 'idle', posErr: null, acc: null, foto: null, jamKe: autoJamKe(), ket: '', err: '', sending: false };
-  renderAbsen(); cekLokasi();
+function jamKeTersedia() {
+  const used = new Set((S.today || []).filter(x => x.jenis === 'Hadir').map(x => Number(x.jam_ke)));
+  const k = autoJamKe();
+  for (let i = k; i <= 9; i++) if (!used.has(i)) return i;
+  for (let i = 1; i < k; i++) if (!used.has(i)) return i;
+  return k;
+}
+function mulaiAbsen(j) {
+  S.ab = { jenis: j || 'Hadir', pos: null, posState: 'idle', posErr: null, acc: null, dist: null, foto: null, jamKe: jamKeTersedia(), ket: '', err: '', sending: false };
+  renderAbsen(); if (PERLU_LOK.includes(S.ab.jenis)) cekLokasi();
 }
 function radarSvg(a) {
   const c = S.cfg, R = 42; let dot = '';
@@ -401,64 +502,75 @@ function radarSvg(a) {
     const dN = (a.pos.lat - c.lat) * 111320, dE = (a.pos.lng - c.lng) * 111320 * Math.cos(c.lat * Math.PI / 180);
     let x = dE / c.radius * R, y = -dN / c.radius * R; const d = Math.hypot(x, y), lim = 47;
     if (d > lim) { x *= lim / d; y *= lim / d; }
-    dot = `<circle cx="${52 + x}" cy="${52 + y}" r="5.5" fill="${a.dist <= c.radius ? 'var(--green)' : 'var(--danger)'}" stroke="#fff" stroke-width="2"/>`;
+    dot = `<circle cx="${52 + x}" cy="${52 + y}" r="5.5" fill="${lokOk(a) ? 'var(--green)' : 'var(--danger)'}" stroke="#fff" stroke-width="2"/>`;
   }
   return `<svg class="radar" viewBox="0 0 104 104" aria-hidden="true"><circle cx="52" cy="52" r="${R}" fill="var(--green-l)" stroke="var(--green)" stroke-width="2" stroke-dasharray="4 3"/><circle cx="52" cy="52" r="3" fill="var(--gold)"/>${dot}</svg>`;
+}
+function cardLokasi(n) {
+  const a = S.ab, c = S.cfg; let gps;
+  if (a.posState === 'loading') gps = `<div class="gps">${radarSvg(a)}<div class="grow"><b><span class="spin"></span> Mencari lokasi…</b><div class="small muted">${a.acc ? 'Akurasi saat ini ±' + Math.round(a.acc) + ' m. ' : ''}Tunggu beberapa detik. Di dalam gedung, dekati jendela.</div></div></div>`;
+  else if (a.posState === 'err') gps = `<div class="alert bad">${panduanLokasi(a.posErr)}</div><button class="btn block soft mt" data-act="cekLokasi">Cek ulang</button>`;
+  else if (a.posState === 'ok') {
+    const ok = lokOk(a), dekat = a.dist <= c.radius;
+    const judul = ok ? (dekat ? 'Di dalam area pesantren' : 'Di sekitar area pesantren') : (a.pos.acc > c.maks_akurasi ? 'Akurasi GPS terlalu rendah' : 'Di luar area pesantren');
+    gps = `<div class="gps">${radarSvg(a)}<div class="grow"><b style="color:var(--${ok ? 'green' : 'danger'})">${judul}</b>
+      <div class="small muted">${a.dist} m dari titik (batas ${c.radius} m) · akurasi ±${Math.round(a.pos.acc)} m</div>
+      ${ok && !dekat ? '<div class="small muted">Diterima dengan kelonggaran GPS dalam gedung.</div>' : ''}
+      ${!ok && a.pos.acc > 100 ? `<div class="small" style="color:var(--danger)">Sinyal GPS lemah${IS_IOS ? '; aktifkan <b>Lokasi Tepat</b> untuk Safari' : ''}. Dekati jendela atau tempat terbuka, lalu cek ulang.</div>` : ''}
+      <button class="btn sm soft mt" data-act="cekLokasi">Cek ulang</button></div></div>`;
+  } else gps = '<button class="btn block soft" data-act="cekLokasi">Cek lokasi</button>';
+  return `<div class="card"><div class="step"><i class="${lokOk(a) ? 'done' : ''}">${lokOk(a) ? '✓' : n}</i> Lokasi</div>${gps}</div>`;
 }
 function renderAbsen() {
   const a = S.ab, c = S.cfg; if (!a) return;
   let sh = $('#sheet'); if (!sh) { sh = document.createElement('div'); sh.className = 'sheet'; sh.id = 'sheet'; document.body.appendChild(sh); }
-  const jenisBtn = ['Hadir', 'Izin', 'Sakit', 'Tugas Luar'].map(j => `<button class="${a.jenis === j ? 'on' : ''}" data-act="jenis" data-j="${j}">${j === 'Tugas Luar' ? 'Tugas Luar' : j}</button>`).join('');
-  let body;
-  if (a.jenis === 'Hadir') {
-    const inside = a.pos && a.dist <= c.radius, accOk = a.pos && a.pos.acc <= c.maks_akurasi;
-    let gps;
-    if (a.posState === 'loading') gps = `<div class="gps">${radarSvg(a)}<div class="grow"><b><span class="spin"></span> Mencari lokasi…</b><div class="small muted">${a.acc ? 'Akurasi saat ini ±' + Math.round(a.acc) + ' m. ' : ''}Tunggu sebentar di tempat terbuka.</div></div></div>`;
-    else if (a.posState === 'err') gps = `<div class="alert bad">${panduanLokasi(a.posErr)}</div><button class="btn block soft mt" data-act="cekLokasi">Cek ulang</button>`;
-    else if (a.posState === 'ok') gps = `<div class="gps">${radarSvg(a)}<div class="grow"><b style="color:var(--${inside && accOk ? 'green' : 'danger'})">${!accOk ? 'Akurasi GPS kurang baik' : inside ? 'Di dalam area pesantren' : 'Di luar area pesantren'}</b>
-      <div class="small muted">${a.dist} m dari titik (batas ${c.radius} m) · akurasi ±${Math.round(a.pos.acc)} m</div>
-      ${!accOk ? `<div class="small" style="color:var(--danger)">Batas akurasi ${c.maks_akurasi} m. ${IS_IOS ? 'Aktifkan <b>Lokasi Tepat</b> untuk Safari. ' : ''}Pindah ke tempat terbuka.</div>` : ''}
-      <button class="btn sm soft mt" data-act="cekLokasi">Cek ulang</button></div></div>`;
-    else gps = '<button class="btn block soft" data-act="cekLokasi">Cek lokasi</button>';
-    const opsi = c.jam.map(j => `<option value="${j.k}" ${a.jamKe === j.k ? 'selected' : ''}>Jam ke-${j.k} (${j.s}–${j.e})</option>`).join('');
-    const siapLok = a.posState === 'ok' && inside && accOk, perluFoto = c.selfie_wajib !== 'T';
-    body = `<div class="card"><div class="step"><i class="${siapLok ? 'done' : ''}">${siapLok ? '✓' : '1'}</i> Lokasi</div>${gps}</div>
-      <div class="card"><div class="step"><i>2</i> Jam mengajar pertama hari ini</div><select id="jamke" class="inp">${opsi}</select>
-        <p class="small muted" style="margin:6px 0 0">Pilih jam pelajaran tempat Anda mulai mengajar. Keterlambatan dihitung dari jam ini.</p></div>
-      ${perluFoto ? `<div class="card"><div class="step"><i class="${a.foto ? 'done' : 'todo'}">${a.foto ? '✓' : '3'}</i> Selfie</div>
-        <div class="selfie ${a.foto ? 'has' : ''}">${a.foto ? `<img src="${a.foto}" alt="Selfie Anda">` : `<div>${ICON.cam}<div class="small mt">Belum ada foto</div></div>`}</div>
-        <input id="foto" type="file" accept="image/*" capture="user" class="hide">
-        <button class="btn block ${a.foto ? 'ghost' : ''} mt" data-act="ambilFoto">${ICON.cam} ${a.foto ? 'Ulangi selfie' : 'Ambil selfie'}</button></div>` : ''}
-      ${a.err ? `<div class="alert bad">${esc(a.err)}</div>` : ''}
-      <button class="btn block mt" id="kirim" data-act="kirim" ${siapLok && (a.foto || !perluFoto) && !a.sending ? '' : 'disabled'}>${a.sending ? '<span class="spin"></span> Mengirim…' : 'Kirim presensi'}</button>`;
-  } else {
-    body = `<div class="card"><label class="field" style="margin-top:0"><span>Keterangan ${esc(a.jenis)} (wajib)</span><textarea id="ket" class="inp" placeholder="${a.jenis === 'Sakit' ? 'Contoh: demam, istirahat di rumah' : a.jenis === 'Izin' ? 'Contoh: keperluan keluarga' : 'Contoh: mengikuti pelatihan di …'}">${esc(a.ket)}</textarea></label>
-      <p class="small muted">Untuk ${esc(a.jenis)}, lokasi dan selfie tidak diwajibkan.</p></div>
-      ${a.err ? `<div class="alert bad">${esc(a.err)}</div>` : ''}
-      <button class="btn block mt" id="kirim" data-act="kirim" ${a.sending ? 'disabled' : ''}>${a.sending ? '<span class="spin"></span> Mengirim…' : 'Kirim ' + esc(a.jenis)}</button>`;
+  const j = a.jenis, lok = PERLU_LOK.includes(j), foto = perluFoto(j);
+  const seg = SEG.map(s => `<button class="${j === s ? 'on' : ''}" data-act="jenis" data-j="${s}">${esc(lbl(s))}</button>`).join('');
+  let n = 0; const cards = [];
+  if (lok) cards.push(cardLokasi(++n));
+  if (j === 'Hadir') {
+    const used = new Set((S.today || []).filter(x => x.jenis === 'Hadir').map(x => Number(x.jam_ke)));
+    const opsi = c.jam.map(x => `<option value="${x.k}" ${a.jamKe === x.k ? 'selected' : ''} ${used.has(x.k) ? 'disabled' : ''}>Jam ke-${x.k} (${x.s}–${x.e})${used.has(x.k) ? ' — sudah masuk' : ''}</option>`).join('');
+    cards.push(`<div class="card"><div class="step"><i>${++n}</i> Mulai mengajar di jam ke</div><select id="jamke" class="inp">${opsi}</select>
+      <p class="small muted" style="margin:6px 0 0">Pilih jam pelajaran tempat Anda masuk. Boleh masuk lebih dari sekali sehari (misalnya jam ke-1 lalu jam ke-8). Keterlambatan dihitung dari jam ini.</p></div>`);
   }
+  if (j === 'Bimbel') cards.push(`<div class="card"><div class="step"><i>${++n}</i> Nama bimbel</div><input id="ket" class="inp" placeholder="Contoh: Bimbel Tahfidz" value="${esc(a.ket)}" autocomplete="off"><p class="small muted" style="margin:6px 0 0">Bimbel tidak terikat jam pelajaran; cukup tulis namanya.</p></div>`);
+  if (foto) cards.push(`<div class="card"><div class="step"><i class="${a.foto ? 'done' : 'todo'}">${a.foto ? '✓' : ++n}</i> Selfie</div>
+      <div class="selfie ${a.foto ? 'has' : ''}">${a.foto ? `<img src="${a.foto}" alt="Selfie Anda">` : `<div>${ICON.cam}<div class="small mt">Belum ada foto</div></div>`}</div>
+      <input id="foto" type="file" accept="image/*" capture="user" class="hide">
+      <button class="btn block ${a.foto ? 'ghost' : ''} mt" data-act="ambilFoto">${ICON.cam} ${a.foto ? 'Ulangi selfie' : 'Ambil selfie'}</button></div>`);
+  if (!lok) cards.push(`<div class="card"><label class="field" style="margin-top:0"><span>Keterangan ${esc(j)} (wajib)</span><textarea id="ket" class="inp" placeholder="${j === 'Sakit' ? 'Contoh: demam, istirahat di rumah' : j === 'Izin' ? 'Contoh: keperluan keluarga' : 'Contoh: mengikuti pelatihan di …'}">${esc(a.ket)}</textarea></label>
+      <p class="small muted">Untuk ${esc(j)}, lokasi dan selfie tidak diwajibkan.</p></div>`);
+  if (j === 'Pulang') {
+    const ada = (S.today || []).some(x => x.jenis === 'Hadir' || x.jenis === 'Bimbel');
+    cards.push(`<div class="alert ${ada ? '' : 'warn'}">${ada ? 'Presensi pulang dicatat lengkap dengan jam, menit, dan detik.' : 'Belum ada presensi masuk hari ini. Pulang tetap bisa dicatat.'}</div>`);
+  }
+  const kirimLbl = { Hadir: 'Kirim presensi masuk', Bimbel: 'Kirim presensi bimbel', Pulang: 'Kirim presensi pulang' }[j] || 'Kirim ' + j;
   sh.innerHTML = `<div class="bar"><button class="btn sm ghost" data-act="tutupAbsen" ${a.sending ? 'disabled' : ''}>${ICON.x} Tutup</button><b>Presensi — ${esc(fmtJam(nowMs(), false))}</b></div>
-    <div class="inner"><div class="seg">${jenisBtn}</div><div class="mt">${body}</div></div>`;
+    <div class="inner"><div class="seg s6">${seg}</div><div class="mt">${cards.join('')}
+      ${a.err ? `<div class="alert bad">${esc(a.err)}</div>` : ''}
+      <button class="btn block mt" id="kirim" data-act="kirim" ${siapAbsen() ? '' : 'disabled'}>${a.sending ? '<span class="spin"></span> Mengirim…' : kirimLbl}</button></div></div>`;
 }
 async function cekLokasi() {
   const a = S.ab; if (!a) return;
   a.posState = 'loading'; a.acc = null; a.err = ''; renderAbsen();
   try {
-    const p = await ambilLokasi(acc => { if (S.ab === a) { a.acc = acc; const el = $('#sheet .gps .small'); if (el) el.textContent = `Akurasi saat ini ±${Math.round(acc)} m. Tunggu sebentar di tempat terbuka.`; } });
+    const p = await ambilLokasi(acc => { if (S.ab === a) { a.acc = acc; const el = $('#sheet .gps .small'); if (el) el.textContent = `Akurasi saat ini ±${Math.round(acc)} m. Tunggu beberapa detik. Di dalam gedung, dekati jendela.`; } }, posValid);
     if (S.ab !== a) return;
     a.pos = p; a.dist = Math.round(jarakM(p.lat, p.lng, S.cfg.lat, S.cfg.lng)); a.posState = 'ok';
   } catch (e) { if (S.ab !== a) return; a.posState = 'err'; a.posErr = e && e.code != null ? e.code : 3; }
   renderAbsen();
 }
 async function kirimAbsen() {
-  const a = S.ab; if (!a || a.sending) return;
-  const body = { jenis: a.jenis, keterangan: a.ket, perangkat: deviceLabel() };
-  if (a.jenis === 'Hadir') Object.assign(body, { lat: a.pos.lat, lng: a.pos.lng, akurasi: a.pos.acc, jam_ke: a.jamKe, foto: S.cfg.selfie_wajib !== 'T' ? a.foto : undefined });
-  else if (!a.ket.trim()) { a.err = 'Isi keterangan terlebih dahulu.'; return renderAbsen(); }
+  const a = S.ab; if (!a || !siapAbsen()) return;
+  const body = { jenis: a.jenis, keterangan: a.ket.trim(), perangkat: deviceLabel() };
+  if (PERLU_LOK.includes(a.jenis)) Object.assign(body, { lat: a.pos.lat, lng: a.pos.lng, akurasi: a.pos.acc });
+  if (a.jenis === 'Hadir') body.jam_ke = a.jamKe;
+  if (perluFoto(a.jenis)) body.foto = a.foto;
   a.sending = true; a.err = ''; renderAbsen();
   try {
     const r = await api('absen', body, { timeout: 60000 });
-    S.today = r.rekam; tutupAbsen(true); toast('Presensi berhasil dicatat ✓', 4000); render();
+    S.today = (S.today || []).concat([r.rekam]); tutupAbsen(true); toast(`${lbl(r.rekam.jenis)} tercatat pukul ${r.rekam.jam} ✓`, 4500); render();
   } catch (e) {
     a.sending = false;
     if (e.code === 'DUP') { await segarkan(); tutupAbsen(true); render(); return toast(e.message, 5000); }
@@ -472,7 +584,7 @@ function tutupAbsen(force) {
 }
 async function segarkan() {
   if (!S.token) return;
-  try { const r = await api('me'); terapkanSesi(r, false); if (S.view === 'main' && S.tab === 'home' && !S.ab) { $('#shell').innerHTML = htmlHome(); tickClock(); } } catch (e) { /* diam */ }
+  try { const r = await api('me'); terapkanSesi(r, false); if (S.view === 'main' && S.tab === 'home' && !S.ab) { $('#shell').innerHTML = htmlHome(); tickClock(); fitNames(); } } catch (e) { /* diam */ }
 }
 
 /* ======================================================================
@@ -507,6 +619,7 @@ function admRender() { const el = $('#adm'); if (el) el.innerHTML = admBody(); }
 function loadingHtml() { return '<p class="muted center mt2"><span class="spin"></span> Memuat…</p>'; }
 
 /* --- Hari ini --- */
+const singkat = e => e.jenis === 'Hadir' ? `Masuk J${e.jam_ke}` : e.jenis === 'Bimbel' ? `Bimbel ${e.keterangan}` : e.jenis === 'Pulang' ? 'Pulang' : e.jenis;
 function admHari() {
   const A = S.adm; if (!A.tgl) A.tgl = fmtTgl(nowMs());
   const d = A.dash;
@@ -518,7 +631,7 @@ function admHari() {
   return `${filt}<div class="stats six mt">
     <div class="stat g"><b>${s.hadir}</b><span>Hadir</span></div><div class="stat w"><b>${s.terlambat}</b><span>Terlambat</span></div>
     <div class="stat i"><b>${s.izin}</b><span>Izin</span></div><div class="stat r"><b>${s.sakit}</b><span>Sakit</span></div>
-    <div class="stat i"><b>${s.tl}</b><span>Tugas luar</span></div><div class="stat"><b>${s.belum}</b><span>Belum presensi</span></div></div>
+    <div class="stat i"><b>${s.tl}</b><span>Tugas luar</span></div><div class="stat"><b>${s.pulang}</b><span>Sudah pulang</span></div><div class="stat"><b>${s.belum}</b><span>Belum presensi</span></div></div>
     <p class="small muted">Diperbarui ${esc(fmtJam(d.waktu))} · otomatis tiap 20 detik · total ${s.total} guru aktif</p>
     <div class="tabs"><button class="${A.dashTab === 'sudah' ? 'on' : ''}" data-act="dtab" data-t="sudah">Sudah (${d.daftar.length})</button><button class="${A.dashTab === 'belum' ? 'on' : ''}" data-act="dtab" data-t="belum">Belum (${d.belum.length})</button></div>
     <div class="card list" id="lst">${admHariList()}</div>`;
@@ -527,13 +640,16 @@ function admHariList() {
   const A = S.adm, d = A.dash, q = A.cari.trim().toLowerCase();
   if (A.dashTab === 'belum') {
     const l = d.belum.filter(g => g.nama.toLowerCase().includes(q));
-    return l.length ? l.map(g => `<div><div class="av">${esc(inisial(g.nama))}</div><div class="grow"><b>${esc(g.nama)}</b><div class="small muted">${esc(g.jabatan)}</div></div><span class="pill gray">Belum</span></div>`).join('') : '<p class="muted center">Semua sudah presensi 🎉</p>';
+    return l.length ? l.map(g => `<div><div class="av">${esc(inisial(g.nama))}</div><div class="grow"><b class="nm">${esc(g.nama)}</b><div class="small muted">${esc(g.jabatan)}</div></div><span class="pill gray">Belum</span></div>`).join('') : '<p class="muted center">Semua sudah presensi 🎉</p>';
   }
   const l = d.daftar.filter(g => g.nama.toLowerCase().includes(q));
-  return l.length ? l.map(r => `<div><div class="av">${esc(inisial(r.nama))}</div><div class="grow"><b>${esc(r.nama)}</b>
-    <div class="small muted">${esc(r.jabatan)}${r.jenis === 'Hadir' ? ' · jam ke-' + esc(r.jam_ke) + ' · ' + esc(r.jarak) + ' m' : r.keterangan ? ' · ' + esc(r.keterangan) : ''}</div></div>
-    <div style="text-align:right"><div class="mono"><b>${esc(String(r.jam).slice(0, 5))}</b></div>${pillJenis(r)}</div>
-    ${r.foto ? `<button class="btn sm ghost" data-act="foto" data-id="${esc(r.id)}" aria-label="Lihat foto" style="padding:8px">${ICON.cam}</button>` : ''}</div>`).join('') : '<p class="muted center">Belum ada data.</p>';
+  return l.length ? l.map(g => {
+    const u = g.entri.find(e => e.jenis !== 'Pulang') || g.entri[0];
+    return `<div><div class="av">${esc(inisial(g.nama))}</div><div class="grow"><b class="nm">${esc(g.nama)}</b><div class="small muted">${esc(g.jabatan)}</div>
+      <div class="small mono ent">${g.entri.map(e => `<span>${esc(e.jam)} ${esc(singkat(e))}</span>`).join('')}</div></div>
+      <div style="text-align:right"><div class="mono"><b>${esc(u.jam)}</b></div>${pillJenis(u)}</div>
+      ${g.entri.filter(e => e.foto).map(e => `<button class="btn sm ghost" data-act="foto" data-id="${esc(e.id)}" title="Foto ${esc(e.jam)}" aria-label="Lihat foto ${esc(e.jam)}" style="padding:8px">${ICON.cam}</button>`).join('')}</div>`;
+  }).join('') : '<p class="muted center">Belum ada data.</p>';
 }
 async function muatDash(silent) {
   const A = S.adm; if (A.loading && !silent) return; if (!silent) A.loading = true;
@@ -555,35 +671,64 @@ function admLog() {
   const A = S.adm, f = A.logF || (A.logF = { dari: fmtTgl(nowMs()), sampai: fmtTgl(nowMs()), cari: '' });
   const filt = `<div class="filters"><label class="field"><span>Dari</span><input id="ldari" class="inp" type="date" value="${esc(f.dari)}"></label>
     <label class="field"><span>Sampai</span><input id="lsampai" class="inp" type="date" value="${esc(f.sampai)}"></label>
-    <label class="field grow"><span>Cari nama</span><input id="lcari" class="inp" type="search" value="${esc(f.cari)}"></label>
+    <label class="field grow"><span>Cari per guru</span><input id="lcari" class="inp" type="search" value="${esc(f.cari)}" placeholder="Ketik nama guru…"></label>
     <button class="btn" data-act="muatLog" style="min-height:48px">Tampilkan</button></div>
-    ${canEdit() ? '<div class="mt"><button class="btn sm soft" data-act="manual">+ Input manual</button></div>' : ''}`;
+    <div class="row wrap mt">${A.log ? '<button class="btn sm gold" data-act="unduhLog">Unduh rincian (Excel)</button>' : ''}${canEdit() ? '<button class="btn sm soft" data-act="manual">+ Input manual</button>' : ''}</div>`;
   if (!A.log) return filt + loadingHtml();
-  return `${filt}<div class="tw mt" id="lgt">${admLogTable()}</div>${A.logCut ? '<p class="small muted">Hanya 3000 baris terbaru yang ditampilkan.</p>' : ''}`;
+  return `${filt}<p class="small muted" id="lgn">${logFiltered().length} catatan · jam tercatat sampai detik</p><div class="tw mt" id="lgt">${admLogTable()}</div>${A.logCut ? '<p class="small muted">Hanya 8000 baris terbaru yang ditampilkan; persempit rentang tanggal.</p>' : ''}`;
 }
+const logFiltered = () => { const q = (S.adm.logF.cari || '').trim().toLowerCase(); return S.adm.log.filter(r => r.nama.toLowerCase().includes(q)); };
 function admLogTable() {
-  const A = S.adm, q = (A.logF.cari || '').toLowerCase();
-  const l = A.log.filter(r => r.nama.toLowerCase().includes(q));
-  return `<table><thead><tr><th>Tanggal</th><th>Nama</th><th>Jam</th><th>Jenis</th><th>Jam ke</th><th>Status</th><th class="n">Jarak</th><th>Ket.</th><th></th></tr></thead><tbody>
-    ${l.length ? l.map(r => `<tr><td>${esc(r.tanggal)}</td><td>${esc(r.nama)}</td><td class="mono">${esc(r.jam)}</td><td>${esc(r.jenis)}</td><td>${esc(r.jam_ke)}</td><td>${esc(r.status)}${r.status === 'Terlambat' ? ' (' + esc(r.telat_menit) + 'm)' : ''}</td><td class="n">${r.jarak !== '' ? esc(r.jarak) + ' m' : '-'}</td><td>${esc(r.keterangan)}</td>
-      <td style="white-space:nowrap">${r.foto ? `<button class="btn sm ghost" data-act="foto" data-id="${esc(r.id)}" style="padding:4px 8px">Foto</button> ` : ''}${canEdit() ? `<button class="btn sm ghost" data-act="edit" data-id="${esc(r.id)}" style="padding:4px 8px">Edit</button> <button class="btn sm ghost" data-act="hapus" data-id="${esc(r.id)}" style="padding:4px 8px;color:var(--danger)">Hapus</button>` : ''}</td></tr>`).join('') : '<tr><td colspan="9" class="center muted">Tidak ada data.</td></tr>'}</tbody></table>`;
+  const l = logFiltered();
+  return `<table><thead><tr><th>Tanggal</th><th>Nama</th><th>Jenis</th><th>Keterangan</th><th>Jam</th><th>Jam ke</th><th>Status</th><th class="n">Jarak</th><th class="n">Akurasi</th><th></th></tr></thead><tbody>
+    ${l.length ? l.map(r => `<tr><td>${esc(r.tanggal)}</td><td>${esc(r.nama)}</td><td>${esc(lbl(r.jenis))}</td><td>${esc(r.keterangan)}</td><td class="mono"><b>${esc(r.jam)}</b></td><td>${r.jenis === 'Hadir' ? esc(r.jam_ke) : ''}</td><td>${r.jenis === 'Hadir' ? esc(r.status) + (r.status === 'Terlambat' ? ' (' + esc(r.telat_menit) + 'm)' : '') : ''}</td><td class="n">${r.jarak !== '' ? esc(r.jarak) + ' m' : '-'}</td><td class="n">${r.akurasi !== '' ? '±' + esc(r.akurasi) + ' m' : '-'}</td>
+      <td style="white-space:nowrap">${r.foto ? `<button class="btn sm ghost" data-act="foto" data-id="${esc(r.id)}" style="padding:4px 8px">Foto</button> ` : ''}${canEdit() ? `<button class="btn sm ghost" data-act="edit" data-id="${esc(r.id)}" style="padding:4px 8px">Edit</button> <button class="btn sm ghost" data-act="hapus" data-id="${esc(r.id)}" style="padding:4px 8px;color:var(--danger)">Hapus</button>` : ''}</td></tr>`).join('') : '<tr><td colspan="10" class="center muted">Tidak ada data.</td></tr>'}</tbody></table>`;
 }
 async function muatLog() {
   const A = S.adm, f = A.logF; A.loading = true; A.log = null; admRender();
-  try { const r = await api('adminLog', { dari: f.dari, sampai: f.sampai }); A.log = r.log; A.logCut = r.terpotong; }
+  try { const r = await api('adminLog', { dari: f.dari, sampai: f.sampai, cari: f.cari }, { timeout: 60000 }); A.log = r.log; A.logCut = r.terpotong; }
   catch (e) { A.log = []; toast(e.message); }
   A.loading = false; admRender();
 }
+async function unduhLog(btn) {
+  const l = logFiltered().slice().sort((a, b) => (a.tanggal + a.nama + a.jam) < (b.tanggal + b.nama + b.jam) ? -1 : 1);
+  if (!l.length) return toast('Tidak ada data untuk diunduh.');
+  busy(btn, true, 'Menyiapkan…');
+  try {
+    await loadXLSX();
+    const rinci = l.map(x => [tglId(x.tanggal), namaHari(x.tanggal), x.nama, x.jabatan, lbl(x.jenis), x.jenis === 'Hadir' ? '' : (x.keterangan || ''), x.jam,
+      x.jenis === 'Hadir' ? x.jam_ke : '', x.jenis === 'Hadir' ? x.status : '', x.jenis === 'Hadir' ? x.telat_menit : '', x.jarak === '' ? '' : x.jarak, x.akurasi === '' ? '' : x.akurasi]);
+    const g = {};
+    l.forEach(x => {
+      const k = x.tanggal + '|' + x.guru_id; const o = g[k] || (g[k] = { t: x.tanggal, nama: x.nama, jab: x.jabatan, masuk: '', pulang: '', sesi: 0, bimbel: [], lain: [] });
+      if (x.jenis === 'Hadir') { o.sesi++; if (!o.masuk || x.jam < o.masuk) o.masuk = x.jam; }
+      else if (x.jenis === 'Bimbel') { o.bimbel.push(x.keterangan); if (!o.masuk || x.jam < o.masuk) o.masuk = x.jam; }
+      else if (x.jenis === 'Pulang') { if (x.jam > o.pulang) o.pulang = x.jam; }
+      else o.lain.push(x.jenis + (x.keterangan ? ': ' + x.keterangan : ''));
+    });
+    const harian = Object.values(g).sort((a, b) => (a.t + a.nama) < (b.t + b.nama) ? -1 : 1).map(o => [tglId(o.t), namaHari(o.t), o.nama, o.jab, o.masuk, o.pulang, o.sesi, o.bimbel.join('; '), o.lain.join('; ')]);
+    const f = S.adm.logF, wb = XLSX.utils.book_new();
+    const w1 = XLSX.utils.aoa_to_sheet([['Tanggal', 'Hari', 'Nama', 'Jabatan', 'Jenis', 'Keterangan', 'Jam (HH:MM:SS)', 'Jam ke', 'Status', 'Terlambat (menit)', 'Jarak (m)', 'Akurasi GPS (m)'], ...rinci]);
+    w1['!cols'] = [{ wch: 12 }, { wch: 9 }, { wch: 36 }, { wch: 14 }, { wch: 11 }, { wch: 24 }, { wch: 15 }, { wch: 7 }, { wch: 13 }, { wch: 16 }, { wch: 10 }, { wch: 15 }];
+    const w2 = XLSX.utils.aoa_to_sheet([['Tanggal', 'Hari', 'Nama', 'Jabatan', 'Masuk pertama', 'Pulang terakhir', 'Jumlah sesi mengajar', 'Bimbel', 'Izin / Sakit / Tugas luar'], ...harian]);
+    w2['!cols'] = [{ wch: 12 }, { wch: 9 }, { wch: 36 }, { wch: 14 }, { wch: 14 }, { wch: 15 }, { wch: 20 }, { wch: 26 }, { wch: 28 }];
+    XLSX.utils.book_append_sheet(wb, w1, 'Rincian'); XLSX.utils.book_append_sheet(wb, w2, 'Harian');
+    const unik = new Set(l.map(x => x.guru_id));
+    const nm = unik.size === 1 ? '_' + l[0].nama.replace(/[^\p{L}\p{N}]+/gu, '_').slice(0, 30) : '';
+    XLSX.writeFile(wb, `Presensi_Rinci_${f.dari}_sd_${f.sampai}${nm}.xlsx`);
+  } catch (e) { toast(e.message || 'Gagal membuat Excel.'); }
+  busy(btn, false);
+}
 function modalManual(rec) {
   const A = S.adm, ed = !!rec;
-  const r = rec || { tanggal: fmtTgl(nowMs()), jenis: 'Hadir', jam: fmtJam(nowMs(), false), jam_ke: '', keterangan: '', guru_id: '' };
+  const r = rec || { tanggal: fmtTgl(nowMs()), jenis: 'Hadir', jam: fmtJam(nowMs(), true), jam_ke: '', keterangan: '', guru_id: '' };
   const guruOpt = (A.guru || []).filter(g => g.aktif === 'Y').map(g => `<option value="${esc(g.id)}" ${g.id === r.guru_id ? 'selected' : ''}>${esc(g.nama)}</option>`).join('');
   modal(`<h2>${ed ? 'Edit' : 'Input manual'} presensi</h2>
     <label class="field"><span>Guru</span>${ed ? `<input class="inp" value="${esc(r.nama)}" disabled><input type="hidden" id="mg" value="${esc(r.guru_id)}">` : `<select id="mg" class="inp"><option value="">— pilih —</option>${guruOpt}</select>`}</label>
-    <div class="row"><label class="field grow"><span>Tanggal</span><input id="mt" class="inp" type="date" value="${esc(r.tanggal)}"></label><label class="field grow"><span>Jam</span><input id="mj" class="inp" type="time" value="${esc(String(r.jam).slice(0, 5))}"></label></div>
-    <label class="field"><span>Jenis</span><select id="mjn" class="inp">${['Hadir', 'Izin', 'Sakit', 'Tugas Luar'].map(j => `<option ${j === r.jenis ? 'selected' : ''}>${j}</option>`).join('')}</select></label>
-    <label class="field"><span>Mulai jam ke- (khusus Hadir; kosong = otomatis)</span><select id="mjk" class="inp"><option value="">Otomatis</option>${S.cfg.jam.map(j => `<option value="${j.k}" ${String(r.jam_ke) === String(j.k) ? 'selected' : ''}>Jam ke-${j.k} (${j.s})</option>`).join('')}</select></label>
-    <label class="field"><span>Keterangan</span><input id="mk" class="inp" value="${esc(r.keterangan)}"></label>
+    <div class="row"><label class="field grow"><span>Tanggal</span><input id="mt" class="inp" type="date" value="${esc(r.tanggal)}"></label><label class="field grow"><span>Jam</span><input id="mj" class="inp" type="time" step="1" value="${esc(String(r.jam).slice(0, 8))}"></label></div>
+    <label class="field"><span>Jenis</span><select id="mjn" class="inp">${SEG.map(j => `<option value="${j}" ${j === r.jenis ? 'selected' : ''}>${esc(lbl(j))}</option>`).join('')}</select></label>
+    <label class="field"><span>Mulai jam ke- (khusus Masuk; kosong = otomatis)</span><select id="mjk" class="inp"><option value="">Otomatis</option>${S.cfg.jam.map(j => `<option value="${j.k}" ${String(r.jam_ke) === String(j.k) ? 'selected' : ''}>Jam ke-${j.k} (${j.s})</option>`).join('')}</select></label>
+    <label class="field"><span>Keterangan / nama bimbel</span><input id="mk" class="inp" value="${esc(r.keterangan)}"></label>
     <div class="row mt"><button class="btn ghost grow" data-act="closeModal">Batal</button><button class="btn grow" data-act="simpanManual" data-id="${esc(r.id || '')}">Simpan</button></div>`);
 }
 async function simpanManual(btn) {
@@ -596,38 +741,38 @@ async function simpanManual(btn) {
 
 /* --- Rekap --- */
 function admRekap() {
-  const A = S.adm, f = A.rekapF || (A.rekapF = { dari: awalBulan(), sampai: fmtTgl(nowMs()), jab: '' });
+  const A = S.adm, f = A.rekapF || (A.rekapF = { dari: awalBulan(), sampai: fmtTgl(nowMs()), jab: '', cari: '' });
   const jabs = A.rekap ? [...new Set(A.rekap.map(r => r.jabatan))].sort() : [];
   const filt = `<div class="filters"><label class="field"><span>Dari</span><input id="rdari" class="inp" type="date" value="${esc(f.dari)}"></label>
     <label class="field"><span>Sampai</span><input id="rsampai" class="inp" type="date" value="${esc(f.sampai)}"></label>
     <label class="field"><span>Jabatan</span><select id="rjab" class="inp"><option value="">Semua</option>${jabs.map(j => `<option ${j === f.jab ? 'selected' : ''}>${esc(j)}</option>`).join('')}</select></label>
+    <label class="field grow"><span>Cari guru</span><input id="rcari" class="inp" type="search" value="${esc(f.cari)}" placeholder="Nama…"></label>
     <button class="btn" data-act="muatRekap" style="min-height:48px">Tampilkan</button></div>`;
   if (!A.rekap) return filt + loadingHtml();
-  const l = rekapFiltered();
-  const tot = l.reduce((a, r) => (a.h += r.hadir, a.t += r.terlambat, a.i += r.izin, a.s += r.sakit, a.l += r.tl, a), { h: 0, t: 0, i: 0, s: 0, l: 0 });
-  return `${filt}<div class="row between mt wrap"><p class="small muted" style="margin:0">${l.length} guru · Hadir ${tot.h} · Terlambat ${tot.t} · Izin ${tot.i} · Sakit ${tot.s} · TL ${tot.l}</p><button class="btn sm gold" data-act="unduh">Unduh Excel</button></div>
-    <div class="tw mt"><table><thead><tr><th>No</th><th>Nama</th><th>Jabatan</th><th class="n">Hadir</th><th class="n">Terlambat</th><th class="n">Izin</th><th class="n">Sakit</th><th class="n">T. Luar</th></tr></thead><tbody>
-    ${l.map((r, i) => `<tr><td>${i + 1}</td><td>${esc(r.nama)}</td><td>${esc(r.jabatan)}</td><td class="n"><b>${r.hadir}</b></td><td class="n">${r.terlambat}</td><td class="n">${r.izin}</td><td class="n">${r.sakit}</td><td class="n">${r.tl}</td></tr>`).join('')}</tbody></table></div>`;
+  return `${filt}<div id="rkp">${admRekapIsi()}</div>`;
 }
-const rekapFiltered = () => S.adm.rekap.filter(r => !S.adm.rekapF.jab || r.jabatan === S.adm.rekapF.jab);
+const rekapFiltered = () => { const f = S.adm.rekapF, q = (f.cari || '').trim().toLowerCase(); return S.adm.rekap.filter(r => (!f.jab || r.jabatan === f.jab) && r.nama.toLowerCase().includes(q)); };
+function admRekapIsi() {
+  const l = rekapFiltered();
+  const tot = l.reduce((a, r) => (a.h += r.hadir, a.s += r.sesi, a.b += r.bimbel, a.t += r.terlambat, a.i += r.izin, a.k += r.sakit, a.l += r.tl, a), { h: 0, s: 0, b: 0, t: 0, i: 0, k: 0, l: 0 });
+  return `<div class="row between mt wrap"><p class="small muted" style="margin:0">${l.length} guru · Hari hadir ${tot.h} · Sesi ${tot.s} · Bimbel ${tot.b} · Terlambat ${tot.t} · Izin ${tot.i} · Sakit ${tot.k} · TL ${tot.l}</p><button class="btn sm gold" data-act="unduh">Unduh rekap (Excel)</button></div>
+    <div class="tw mt"><table><thead><tr><th>No</th><th>Nama</th><th>Jabatan</th><th class="n">Hari hadir</th><th class="n">Sesi masuk</th><th class="n">Bimbel</th><th class="n">Terlambat</th><th class="n">Izin</th><th class="n">Sakit</th><th class="n">T. Luar</th></tr></thead><tbody>
+    ${l.map((r, i) => `<tr><td>${i + 1}</td><td>${esc(r.nama)}</td><td>${esc(r.jabatan)}</td><td class="n"><b>${r.hadir}</b></td><td class="n">${r.sesi}</td><td class="n">${r.bimbel}</td><td class="n">${r.terlambat}</td><td class="n">${r.izin}</td><td class="n">${r.sakit}</td><td class="n">${r.tl}</td></tr>`).join('')}</tbody></table></div>`;
+}
 async function muatRekap() {
   const A = S.adm, f = A.rekapF; A.loading = true; A.rekap = null; admRender();
-  try { const r = await api('adminRekap', { dari: f.dari, sampai: f.sampai }); A.rekap = r.rekap; }
+  try { const r = await api('adminRekap', { dari: f.dari, sampai: f.sampai }, { timeout: 60000 }); A.rekap = r.rekap; }
   catch (e) { A.rekap = []; toast(e.message); }
   A.loading = false; admRender();
-}
-function loadXLSX() {
-  if (window.XLSX) return Promise.resolve();
-  return new Promise((res, rej) => { const el = document.createElement('script'); el.src = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js'; el.onload = res; el.onerror = () => rej({ message: 'Gagal memuat pustaka Excel. Cek internet.' }); document.head.appendChild(el); });
 }
 async function unduhExcel(btn) {
   busy(btn, true, 'Menyiapkan…');
   try {
     await loadXLSX();
-    const f = S.adm.rekapF, tgl = d => d.split('-').reverse().join('-');
-    const rows = rekapFiltered().map((r, i) => [i + 1, r.nip || '', r.nama, r.jabatan, tgl(f.dari), tgl(f.sampai), r.hadir, r.terlambat, r.izin, r.sakit, r.tl]);
-    const ws = XLSX.utils.aoa_to_sheet([['No.', 'NIP', 'Nama', 'Jabatan', 'Tanggal Awal', 'Tanggal Akhir', 'Hadir', 'Terlambat', 'Izin', 'Sakit', 'Tugas Luar'], ...rows]);
-    ws['!cols'] = [{ wch: 5 }, { wch: 12 }, { wch: 38 }, { wch: 16 }, { wch: 13 }, { wch: 13 }, { wch: 8 }, { wch: 10 }, { wch: 7 }, { wch: 7 }, { wch: 11 }];
+    const f = S.adm.rekapF;
+    const rows = rekapFiltered().map((r, i) => [i + 1, r.nama, r.jabatan, tglId(f.dari), tglId(f.sampai), r.hadir, r.sesi, r.bimbel, r.terlambat, r.izin, r.sakit, r.tl]);
+    const ws = XLSX.utils.aoa_to_sheet([['No.', 'Nama', 'Jabatan', 'Tanggal Awal', 'Tanggal Akhir', 'Hari Hadir', 'Sesi Masuk', 'Bimbel', 'Terlambat', 'Izin', 'Sakit', 'Tugas Luar'], ...rows]);
+    ws['!cols'] = [{ wch: 5 }, { wch: 38 }, { wch: 16 }, { wch: 13 }, { wch: 13 }, { wch: 11 }, { wch: 11 }, { wch: 8 }, { wch: 10 }, { wch: 7 }, { wch: 7 }, { wch: 11 }];
     const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Rekap Presensi');
     XLSX.writeFile(wb, `Rekap_Presensi_Guru_${f.dari}_sd_${f.sampai}.xlsx`);
   } catch (e) { toast(e.message || 'Gagal membuat Excel.'); }
@@ -638,14 +783,15 @@ async function unduhExcel(btn) {
 function admGuru() {
   const A = S.adm;
   const top = `<div class="filters"><label class="field grow"><span>Cari guru</span><input id="gcari" class="inp" type="search" value="${esc(A.gcari)}" placeholder="Nama atau jabatan…"></label>
-    ${canEdit() ? '<button class="btn" data-act="guruBaru" style="min-height:48px">+ Tambah</button><button class="btn soft" data-act="impor" style="min-height:48px">Impor</button><button class="btn ghost" data-act="adminBaru" style="min-height:48px">+ Akun admin</button>' : ''}</div>`;
+    ${canEdit() ? '<button class="btn" data-act="guruBaru" style="min-height:48px">+ Tambah</button><button class="btn soft" data-act="impor" style="min-height:48px">Impor</button><button class="btn ghost" data-act="adminBaru" style="min-height:48px">+ Akun admin</button>' : ''}</div>
+    ${canEdit() ? '<p class="small muted">Tip: nama dan jabatan juga bisa ditulis langsung di sheet Guru. ID dan PIN terisi otomatis, dan PIN bisa diubah di sheet.</p>' : ''}`;
   if (!A.guru) return top + loadingHtml();
   return `${top}<p class="small muted">${A.guru.filter(g => g.aktif === 'Y').length} aktif dari ${A.guru.length}</p><div class="card list" id="glst">${admGuruList()}</div>`;
 }
 function admGuruList() {
   const q = S.adm.gcari.trim().toLowerCase();
   const l = S.adm.guru.filter(g => (g.nama + ' ' + g.jabatan).toLowerCase().includes(q));
-  return l.length ? l.map(g => `<div><div class="av">${esc(inisial(g.nama))}</div><div class="grow"><b>${esc(g.nama)}</b><div class="small muted">${esc(g.jabatan)} · ${esc(g.role)}${g.pin_diganti ? '' : ' · PIN awal'}</div></div>
+  return l.length ? l.map(g => `<div><div class="av">${esc(inisial(g.nama))}</div><div class="grow"><b class="nm">${esc(g.nama)}</b><div class="small muted">${esc(g.jabatan)} · ${esc(g.role)}${g.pin ? ' · PIN <span class="mono">' + esc(g.pin) + '</span>' : ''}</div></div>
     ${g.aktif === 'Y' ? '' : '<span class="pill gray">Nonaktif</span>'}${canEdit() ? `<button class="btn sm ghost" data-act="guruEdit" data-id="${esc(g.id)}">Ubah</button>` : ''}</div>`).join('') : '<p class="muted center">Tidak ada.</p>';
 }
 async function muatGuru() {
@@ -654,30 +800,31 @@ async function muatGuru() {
   A.loading = false; admRender();
 }
 function modalGuru(g, preset) {
-  const n = !g; g = g || preset || { id: '', nip: '', nama: '', jabatan: 'Guru TMI', role: 'guru', aktif: 'Y' };
-  modal(`<h2>${n ? 'Tambah guru' : 'Ubah data guru'}</h2>
+  const n = !g; g = g || preset || { id: '', nama: '', jabatan: 'Guru TMI', role: 'guru', aktif: 'Y', pin: '' };
+  modal(`<h2>${n ? 'Tambah akun' : 'Ubah data guru'}</h2>
     <label class="field"><span>Nama lengkap</span><input id="gn" class="inp" value="${esc(g.nama)}"></label>
-    <div class="row"><label class="field grow"><span>NIP (opsional)</span><input id="gp" class="inp" value="${esc(g.nip)}"></label><label class="field grow"><span>Jabatan</span><input id="gj" class="inp" value="${esc(g.jabatan)}"></label></div>
+    <label class="field"><span>Jabatan</span><input id="gj" class="inp" value="${esc(g.jabatan)}"></label>
     <div class="row"><label class="field grow"><span>Peran</span><select id="gr" class="inp">${['guru', 'pimpinan', 'admin'].map(r => `<option ${r === g.role ? 'selected' : ''}>${r}</option>`).join('')}</select></label>
     <label class="field grow"><span>Status</span><select id="ga" class="inp"><option value="Y" ${g.aktif === 'Y' ? 'selected' : ''}>Aktif</option><option value="T" ${g.aktif !== 'Y' ? 'selected' : ''}>Nonaktif</option></select></label></div>
+    <label class="field"><span>PIN / kata sandi ${n ? '(kosong = dibuat otomatis)' : ''}</span><input id="gp" class="inp mono" value="${esc(g.pin || '')}" autocomplete="off" placeholder="${n ? 'otomatis 6 angka' : ''}"></label>
     <p class="small muted">Peran: <b>guru</b> = presensi saja; <b>pimpinan</b> = + melihat dasbor; <b>admin</b> = + mengubah data.</p>
     <div class="row mt"><button class="btn ghost grow" data-act="closeModal">Batal</button><button class="btn grow" data-act="simpanGuru" data-id="${esc(g.id)}">Simpan</button></div>
-    ${n ? '' : `<button class="btn block soft mt" data-act="resetPin" data-id="${esc(g.id)}">Reset PIN</button>`}`);
+    ${n ? '' : `<button class="btn block soft mt" data-act="resetPin" data-id="${esc(g.id)}">Buat PIN baru otomatis</button>`}`);
 }
 async function simpanGuru(btn) {
-  const body = { id: btn.dataset.id || undefined, nama: $('#gn').value, nip: $('#gp').value, jabatan: $('#gj').value, role: $('#gr').value, aktif: $('#ga').value };
+  const body = { id: btn.dataset.id || undefined, nama: $('#gn').value, jabatan: $('#gj').value, role: $('#gr').value, aktif: $('#ga').value, pin: $('#gp').value };
   busy(btn, true, 'Menyimpan…');
   try {
     const r = await api('adminGuruSimpan', body); S.adm.guru = null;
-    if (r.pin) modal(`<h2>Guru ditambahkan</h2><p>PIN awal untuk <b>${esc(body.nama)}</b> (catat, hanya tampil sekali):</p><div class="pinbox">${esc(r.pin)}</div><button class="btn block mt" data-act="closeModal">Selesai</button>`);
+    if (!body.id) modal(`<h2>Akun dibuat</h2><p>PIN untuk <b>${esc(body.nama)}</b>:</p><div class="pinbox">${esc(r.pin)}</div><p class="small muted">PIN juga terlihat di sheet Guru.</p><button class="btn block mt" data-act="closeModal">Selesai</button>`);
     else { closeModal(); toast('Tersimpan.'); }
     muatGuru();
   } catch (e) { busy(btn, false); toast(e.message, 4500); }
 }
 async function resetPin(btn) {
-  if (!confirm('Reset PIN guru ini? PIN lama tidak berlaku lagi.')) return;
-  busy(btn, true, 'Mereset…');
-  try { const r = await api('adminResetPin', { id: btn.dataset.id }); S.adm.guru = null; modal(`<h2>PIN baru</h2><p>PIN untuk <b>${esc(r.nama)}</b> (hanya tampil sekali):</p><div class="pinbox">${esc(r.pin)}</div><button class="btn block mt" data-act="closeModal">Selesai</button>`); muatGuru(); }
+  if (!confirm('Buat PIN baru untuk guru ini? PIN lama tidak berlaku lagi.')) return;
+  busy(btn, true, 'Memproses…');
+  try { const r = await api('adminResetPin', { id: btn.dataset.id }); S.adm.guru = null; modal(`<h2>PIN baru</h2><p>PIN untuk <b>${esc(r.nama)}</b>:</p><div class="pinbox">${esc(r.pin)}</div><button class="btn block mt" data-act="closeModal">Selesai</button>`); muatGuru(); }
   catch (e) { busy(btn, false); toast(e.message); }
 }
 
@@ -705,20 +852,20 @@ function tabelKeGuru(t) {
   if (!t.length) return [];
   const clean = v => { v = String(v == null ? '' : v).trim(); return v === '-' ? '' : v; };
   const hi = t.findIndex(r => r.some(c => /^nama/i.test(String(c).trim())));
-  let iN, iJ, iP, start;
+  let iN, iJ, start;
   if (hi >= 0) {
     const h = t[hi].map(c => String(c).trim().toLowerCase());
-    iN = h.findIndex(c => /^nama/.test(c)); iJ = h.findIndex(c => /^jabatan/.test(c)); iP = h.findIndex(c => /^nip/.test(c)); start = hi + 1;
+    iN = h.findIndex(c => /^nama/.test(c)); iJ = h.findIndex(c => /^jabatan/.test(c)); start = hi + 1;
   } else {
     const k = Math.max(...t.map(r => r.length)); start = 0;
-    if (k >= 3) { iP = 0; iN = 1; iJ = 2; } else if (k === 2) { iN = 0; iJ = 1; iP = -1; } else { iN = 0; iJ = -1; iP = -1; }
+    if (k >= 3) { iN = 1; iJ = 2; } else if (k === 2) { iN = 0; iJ = 1; } else { iN = 0; iJ = -1; }
   }
-  return t.slice(start).map(r => ({ nama: clean(r[iN]), jabatan: iJ >= 0 ? clean(r[iJ]) : '', nip: iP >= 0 ? clean(r[iP]) : '' })).filter(x => x.nama);
+  return t.slice(start).map(r => ({ nama: clean(r[iN]), jabatan: iJ >= 0 ? clean(r[iJ]) : '' })).filter(x => x.nama);
 }
 function modalImpor() {
   S.imp = [];
   modal(`<h2>Impor guru</h2>
-    <p class="small muted">Unggah file Excel/CSV (boleh langsung laporan dari aplikasi lama) atau tempel dari Excel. Kolom dikenali dari judul: <b>Nama</b> (wajib), <b>Jabatan</b>, <b>NIP</b>. Tanpa judul: 3 kolom = NIP, Nama, Jabatan; 2 kolom = Nama, Jabatan. Nama yang sudah ada dilewati; PIN dibuat otomatis.</p>
+    <p class="small muted">Unggah file Excel/CSV (boleh langsung laporan dari aplikasi lama) atau tempel dari Excel. Kolom dikenali dari judul: <b>Nama</b> (wajib) dan <b>Jabatan</b>. Tanpa judul: 2 kolom = Nama, Jabatan; kolom pertama dari laporan lama (nomor/NIP) diabaikan. Nama yang sudah ada dilewati; PIN dibuat otomatis.</p>
     <label class="field"><span>File (.xlsx / .csv)</span><input id="impfile" class="inp" type="file" accept=".csv,.xlsx,.xls,.txt"></label>
     <label class="field"><span>Atau tempel di sini</span><textarea id="imptext" class="inp" placeholder="Nama&#9;Jabatan"></textarea></label>
     <div id="imppreview" class="small mt muted">Belum ada data.</div>
@@ -774,25 +921,33 @@ async function unduhPin(btn) {
 /* --- Setelan --- */
 function admSetelan() {
   const c = S.adm.cfg; if (!c) return loadingHtml();
-  const F = (k, l, t = 'text', h = '') => `<label class="field"><span>${l}</span><input id="cf_${k}" class="inp" type="${t}" ${t === 'number' ? 'step="any" inputmode="decimal"' : ''} value="${esc(c[k])}" ${canEdit() ? '' : 'disabled'}>${h ? `<small class="muted">${h}</small>` : ''}</label>`;
+  const dis = canEdit() ? '' : 'disabled';
+  const F = (k, l, t = 'text', h = '') => `<label class="field"><span>${l}</span><input id="cf_${k}" class="inp" type="${t}" ${t === 'number' ? 'step="any" inputmode="decimal"' : ''} value="${esc(c[k])}" ${dis}>${h ? `<small class="muted">${h}</small>` : ''}</label>`;
+  const Y = (k, l, a, b, h = '') => `<label class="field"><span>${l}</span><select id="cf_${k}" class="inp" ${dis}><option value="Y" ${c[k] !== 'T' ? 'selected' : ''}>${a}</option><option value="T" ${c[k] === 'T' ? 'selected' : ''}>${b}</option></select>${h ? `<small class="muted">${h}</small>` : ''}</label>`;
   return `<div class="card"><h3>Titik &amp; radius presensi</h3>
     ${F('lat', 'Latitude', 'number')}${F('lng', 'Longitude', 'number')}${F('radius', 'Radius (meter)', 'number')}
+    ${F('toleransi_lokasi', 'Kelonggaran GPS dalam gedung (meter)', 'number', 'Untuk guru di lantai 2/3: jarak yang diterima = radius + kelonggaran (paling banyak sebesar akurasi GPS).')}
+    ${F('maks_akurasi', 'Akurasi GPS terburuk yang diterima (meter)', 'number', 'Laptop/Wi-Fi bisa ±300 m. Selama titiknya di dalam radius, tetap diterima.')}
     ${canEdit() ? '<button class="btn sm soft mt" data-act="lokasiSaya">Pakai lokasi saya saat ini</button>' : ''}
     <p class="small"><a href="https://www.google.com/maps?q=${esc(c.lat)},${esc(c.lng)}" target="_blank" rel="noopener">Lihat titik di Google Maps</a></p></div>
-    <div class="card"><h3>Aturan</h3>
-    <label class="field"><span>Selfie saat presensi hadir</span><select id="cf_selfie_wajib" class="inp" ${canEdit() ? '' : 'disabled'}><option value="Y" ${c.selfie_wajib !== 'T' ? 'selected' : ''}>Wajib (guru harus selfie)</option><option value="T" ${c.selfie_wajib === 'T' ? 'selected' : ''}>Tidak diminta (tanpa selfie)</option></select><small class="muted">Berlaku langsung untuk semua guru.</small></label>
-    ${F('maks_akurasi', 'Batas akurasi GPS (meter)', 'number', 'GPS lebih buruk dari ini ditolak.')}${F('toleransi_menit', 'Toleransi terlambat (menit)', 'number')}
-    ${F('mulai_absen', 'Presensi dibuka', 'time')}${F('akhir_absen', 'Presensi ditutup', 'time')}${F('sesi_hari', 'Lama login tersimpan (hari)', 'number')}${F('foto_hapus_hari', 'Hapus foto otomatis setelah (hari)', 'number')}
+    <div class="card"><h3>Selfie</h3>
+    ${Y('selfie_wajib', 'Selfie saat masuk (mengajar / bimbel)', 'Wajib', 'Tidak diminta')}
+    ${Y('selfie_pulang', 'Selfie saat pulang', 'Wajib', 'Tidak diminta')}
+    ${F('selfie_px', 'Ukuran foto (sisi terpanjang, piksel)', 'number', '960 ≈ 0,7 megapiksel. Lebih besar = lebih jelas tapi lebih berat (maks. 1600).')}
+    ${F('selfie_kualitas', 'Kualitas JPEG (0.3–0.95)', 'number', '0.7 baik untuk wajah dan ringan.')}</div>
+    <div class="card"><h3>Aturan waktu</h3>${F('toleransi_menit', 'Toleransi terlambat (menit)', 'number')}
+    ${F('mulai_absen', 'Presensi dibuka', 'time')}${F('akhir_absen', 'Presensi masuk ditutup', 'time', 'Presensi pulang boleh sampai 23:59.')}${F('sesi_hari', 'Lama login tersimpan (hari)', 'number')}${F('foto_hapus_hari', 'Hapus foto otomatis setelah (hari)', 'number')}
     ${F('nama_instansi', 'Nama instansi')}
     ${canEdit() ? '<button class="btn block mt" data-act="simpanSetelan">Simpan setelan</button>' : '<p class="small muted">Hanya admin yang dapat mengubah setelan.</p>'}</div>`;
 }
 async function simpanSetelan(btn) {
-  const keys = ['lat', 'lng', 'radius', 'maks_akurasi', 'toleransi_menit', 'mulai_absen', 'akhir_absen', 'sesi_hari', 'foto_hapus_hari', 'nama_instansi', 'selfie_wajib'];
+  const keys = ['lat', 'lng', 'radius', 'toleransi_lokasi', 'maks_akurasi', 'selfie_wajib', 'selfie_pulang', 'selfie_px', 'selfie_kualitas', 'toleransi_menit', 'mulai_absen', 'akhir_absen', 'sesi_hari', 'foto_hapus_hari', 'nama_instansi'];
   const nilai = {}; keys.forEach(k => { nilai[k] = $('#cf_' + k).value; });
   busy(btn, true, 'Menyimpan…');
   try { const r = await api('adminSetting', { nilai }); S.adm.cfg = r.config; toast('Setelan tersimpan.'); await segarkan(); } catch (e) { toast(e.message, 4500); }
   busy(btn, false);
 }
+
 
 /* ======================================================================
    EVENT
@@ -804,10 +959,12 @@ const ACT = {
   salin: () => { (navigator.clipboard ? navigator.clipboard.writeText(location.href) : Promise.reject()).then(() => toast('Tautan disalin. Tempel di Safari/Chrome.'), () => toast(location.href, 6000)); },
   tab: b => { S.tab = b.dataset.t; if (S.tab !== 'admin') stopAuto(); render(); window.scrollTo(0, 0); },
   tutupPasang: () => { LS.set('hidepasang', '1'); render(); },
-  mulaiAbsen: () => mulaiAbsen(),
-  jenis: b => { S.ab.jenis = b.dataset.j; S.ab.err = ''; renderAbsen(); },
+  mulaiAbsen: b => mulaiAbsen(b.dataset.j || 'Hadir'),
+  jenis: b => { S.ab.jenis = b.dataset.j; S.ab.ket = ''; S.ab.err = ''; if (PERLU_LOK.includes(S.ab.jenis) && S.ab.posState === 'idle') cekLokasi(); else renderAbsen(); },
   cekLokasi: () => cekLokasi(),
-  ambilFoto: () => $('#foto').click(),
+  unduhRiwayat: b => unduhRiwayat(b), unduhLog: b => unduhLog(b),
+  ambilFoto: () => bukaKamera(),
+  kameraAmbil: () => kameraAmbil(), kameraTutup: () => kameraTutup(), kameraBawaan: () => { kameraTutup(); $('#foto').click(); },
   kirim: () => kirimAbsen(),
   tutupAbsen: () => tutupAbsen(),
   closeModal: () => closeModal(),
@@ -823,9 +980,10 @@ const ACT = {
   edit: b => { const r = S.adm.log.find(x => x.id === b.dataset.id); if (r) modalManual(r); }, simpanManual: b => simpanManual(b),
   hapus: async b => { if (!confirm('Hapus data presensi ini? Foto ikut terhapus.')) return; try { await api('adminHapus', { id: b.dataset.id }); toast('Dihapus.'); S.adm.dash = null; muatLog(); } catch (e) { toast(e.message); } },
   muatRekap: () => muatRekap(), unduh: b => unduhExcel(b),
-  guruBaru: () => modalGuru(), adminBaru: () => modalGuru(null, { id: '', nip: '', nama: 'Admin ', jabatan: 'Administrator', role: 'admin', aktif: 'Y' }),
+  guruBaru: () => modalGuru(), adminBaru: () => modalGuru(null, { id: '', nama: 'Admin ', jabatan: 'Administrator', role: 'admin', aktif: 'Y' }),
   impor: () => modalImpor(), imporGo: b => imporGo(b), unduhPin: b => unduhPin(b),
   ubahFoto: () => $('#pfoto').click(),
+  muatUlang: () => { S.listErr = ''; viewLogin(); muatGuruList(); },
   cariAdmin: () => { S.q = 'Admin'; S.chosen = null; viewLogin(); }, guruEdit: b => modalGuru(S.adm.guru.find(g => g.id === b.dataset.id)), simpanGuru: b => simpanGuru(b), resetPin: b => resetPin(b),
   lokasiSaya: async b => { busy(b, true, 'Mencari GPS…'); try { const p = await ambilLokasi(); $('#cf_lat').value = p.lat.toFixed(7); $('#cf_lng').value = p.lng.toFixed(7); toast(`Terisi (akurasi ±${Math.round(p.acc)} m). Jangan lupa Simpan.`, 4500); } catch (e) { toast('Gagal membaca lokasi.'); } busy(b, false); },
   simpanSetelan: b => simpanSetelan(b)
@@ -834,16 +992,17 @@ document.addEventListener('click', e => { const b = e.target.closest('[data-act]
 document.addEventListener('input', e => {
   const t = e.target;
   if (t.id === 'q') { S.q = t.value; renderHasil(); }
-  else if (t.id === 'ket' && S.ab) S.ab.ket = t.value;
+  else if (t.id === 'ket' && S.ab) { S.ab.ket = t.value; const k = $('#kirim'); if (k) k.disabled = !siapAbsen(); }
+  else if (t.id === 'rcari') { S.adm.rekapF.cari = t.value; const r = $('#rkp'); if (r) { r.innerHTML = admRekapIsi(); } }
   else if (t.id === 'imptext') { S.imp = parseTeks(t.value); previewImpor(); }
   else if (t.id === 'dcari') { S.adm.cari = t.value; const l = $('#lst'); if (l && S.adm.dash) l.innerHTML = admHariList(); }
-  else if (t.id === 'lcari') { S.adm.logF.cari = t.value; const l = $('#lgt'); if (l && S.adm.log) l.innerHTML = admLogTable(); }
+  else if (t.id === 'lcari') { S.adm.logF.cari = t.value; const l = $('#lgt'); if (l && S.adm.log) l.innerHTML = admLogTable(); const n = $('#lgn'); if (n && S.adm.log) n.textContent = logFiltered().length + ' catatan'; }
   else if (t.id === 'gcari') { S.adm.gcari = t.value; const l = $('#glst'); if (l && S.adm.guru) l.innerHTML = admGuruList(); }
 });
 document.addEventListener('change', async e => {
   const t = e.target;
   if (t.id === 'foto' && t.files && t.files[0]) {
-    try { S.ab.foto = await kompres(t.files[0]); S.ab.err = ''; } catch (er) { toast(er.message || 'Foto gagal diproses.'); }
+    try { S.ab.foto = await kompres(t.files[0], Number(S.cfg && S.cfg.selfie_px) || 960, Number(S.cfg && S.cfg.selfie_kualitas) || 0.7); S.ab.err = ''; } catch (er) { toast(er.message || 'Foto gagal diproses.'); }
     renderAbsen();
   }
   else if (t.id === 'pfoto' && t.files && t.files[0]) simpanProfil(t.files[0]);
@@ -857,7 +1016,8 @@ document.addEventListener('change', async e => {
   else if (t.id === 'rsampai') S.adm.rekapF.sampai = t.value;
   else if (t.id === 'rjab') { S.adm.rekapF.jab = t.value; admRender(); }
 });
-document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'pin') { const b = $('[data-act="login"]'); if (b) b.click(); } });
+document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'pin') { const b = $('[data-act="login"]'); if (b) b.click(); } if (e.key === 'Enter' && e.target.id === 'lcari') muatLog(); });
+window.addEventListener('resize', () => { clearTimeout(fitNames.t); fitNames.t = setTimeout(fitNames, 150); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && S.view === 'main') segarkan(); });
 
 /* ======================================================================
