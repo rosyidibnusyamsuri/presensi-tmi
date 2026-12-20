@@ -1,5 +1,5 @@
 window.APP_CONFIG = {
   API_URL: 'https://script.google.com/macros/s/AKfycbwG3UVpD7VXacRLjML-k-SWUYctXgb7akchWnyIb3LerIK6f-ag0zKHUKT8n2dubl0I/exec',
   VERSI: '2.0.1',
-  INSTANSI: 'TMI An-Najah'
+  INSTANSI: 'TMI ANNAJAH'
 };
