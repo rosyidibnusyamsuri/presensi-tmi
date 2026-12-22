@@ -53,14 +53,17 @@ const menitSekarang = () => { const [h, m] = fmtJam(nowMs(), false).split(':').m
 const hm = s => { const p = String(s).split(':'); return Number(p[0]) * 60 + Number(p[1] || 0); };
 const inisial = n => String(n || '?').replace(/[^\p{L}\s]/gu, '').trim().split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase() || '?';
 const awalBulan = () => fmtTgl(nowMs()).slice(0, 8) + '01';
-const JN = { Hadir: 'Masuk', Bimbel: 'Bimbel', Pulang: 'Pulang', Izin: 'Izin', Sakit: 'Sakit', 'Tugas Luar': 'Tugas Luar' };
+const KEG = ['Bimbel', 'Ekskul'];     // kegiatan tanpa jam pelajaran: cukup nama kegiatan
+const masukJ = j => j === 'Hadir' || KEG.includes(j);
+const durasi = m => { m = Math.round(Number(m) || 0); return m >= 60 ? `${Math.floor(m / 60)} j ${m % 60} m` : `${m} m`; };
+const JN = { Hadir: 'Masuk', Bimbel: 'Bimbel', Ekskul: 'Ekskul', Pulang: 'Pulang', Izin: 'Izin', Sakit: 'Sakit', 'Tugas Luar': 'Tugas Luar' };
 const lbl = j => JN[j] || j;
 const HARI = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
 const namaHari = t => HARI[new Date(t + 'T05:00:00Z').getUTCDay()];
 const tglId = t => t.split('-').reverse().join('-');
 function ringkasEntri(x) {
   if (x.jenis === 'Hadir') return `Masuk jam ke-${x.jam_ke}`;
-  if (x.jenis === 'Bimbel') return `Bimbel: ${x.keterangan}`;
+  if (KEG.includes(x.jenis)) return `${x.jenis}: ${x.keterangan}`;
   if (x.jenis === 'Pulang') return 'Pulang';
   return x.jenis + (x.keterangan ? ': ' + x.keterangan : '');
 }
@@ -342,7 +345,7 @@ function header(sub) {
 /* ---------- Beranda ---------- */
 function htmlHome() {
   const list = S.today || [], cfg = S.cfg;
-  const adaMasuk = list.some(x => x.jenis === 'Hadir' || x.jenis === 'Bimbel');
+  const adaMasuk = list.some(x => masukJ(x.jenis));
   let status;
   if (list.length) {
     status = `<div class="status"><div class="ico">${ICON.check}</div><div class="grow"><b style="font-size:1.1rem">Presensi hari ini</b><div class="muted small">${list.length} catatan tersimpan</div></div></div>
@@ -352,7 +355,8 @@ function htmlHome() {
     status = `<div class="status idle"><div class="ico">${ICON.clock}</div><div class="grow"><b style="font-size:1.1rem">Belum presensi hari ini</b><div class="muted small">Tekan Masuk saat mulai mengajar.</div></div></div>`;
   }
   const tombol = `<div class="row mt"><button class="btn grow" data-act="mulaiAbsen" data-j="Hadir">${ICON.pin} ${adaMasuk ? 'Masuk lagi' : 'Masuk'}</button><button class="btn grow gold" data-act="mulaiAbsen" data-j="Pulang">Pulang</button></div>
-    <div class="row mt"><button class="btn grow ghost" data-act="mulaiAbsen" data-j="Bimbel">Masuk bimbel</button><button class="btn grow ghost" data-act="mulaiAbsen" data-j="Izin">Izin / Sakit</button></div>`;
+    <div class="row mt"><button class="btn grow ghost" data-act="mulaiAbsen" data-j="Bimbel">Masuk bimbel</button><button class="btn grow ghost" data-act="mulaiAbsen" data-j="Ekskul">Masuk ekskul</button></div>
+    <div class="row mt"><button class="btn grow ghost" data-act="mulaiAbsen" data-j="Izin">Izin / Sakit / Tugas luar</button></div>`;
   const geser = Math.abs(S.offset) > 120000 ? `<div class="alert warn mt"><b>Jam HP Anda tidak sesuai</b> (selisih ${Math.round(Math.abs(S.offset) / 60000)} menit). Presensi memakai jam server, bukan jam HP.</div>` : '';
   const pasang = (IS_IOS && !STANDALONE && !LS.get('hidepasang')) ? `<div class="alert mt"><b>Agar tetap login di iPhone:</b> ketuk tombol Bagikan <b>⬆︎</b> di Safari → <b>Tambah ke Layar Utama</b>, lalu buka aplikasi dari ikon itu.
     <div style="margin-top:8px"><button class="btn sm soft" data-act="tutupPasang">Mengerti</button></div></div>` : '';
@@ -373,10 +377,10 @@ function htmlRiwayat() {
   const r = S.riw; if (!r.bulan) r.bulan = fmtTgl(nowMs()).slice(0, 7);
   let body = '<p class="muted center mt2"><span class="spin"></span></p>';
   if (r.list) {
-    const hari = new Set(r.list.filter(x => x.jenis === 'Hadir' || x.jenis === 'Bimbel').map(x => x.tanggal)).size;
-    const sesi = r.list.filter(x => x.jenis === 'Hadir').length, tl = r.list.filter(x => x.status === 'Terlambat').length;
+    const hari = new Set(r.list.filter(x => masukJ(x.jenis)).map(x => x.tanggal)).size;
+    const sesi = r.list.filter(x => x.jenis === 'Hadir').length, tl = r.list.filter(x => x.status === 'Terlambat').length, tlm = r.list.filter(x => x.status === 'Terlambat').reduce((a, x) => a + (Number(x.telat_menit) || 0), 0);
     const lain = new Set(r.list.filter(x => ['Izin', 'Sakit', 'Tugas Luar'].includes(x.jenis)).map(x => x.tanggal + x.jenis)).size;
-    body = `<div class="stats four"><div class="stat g"><b>${hari}</b><span>Hari hadir</span></div><div class="stat"><b>${sesi}</b><span>Sesi masuk</span></div><div class="stat w"><b>${tl}</b><span>Terlambat</span></div><div class="stat i"><b>${lain}</b><span>Izin/Sakit/TL</span></div></div>
+    body = `<div class="stats four"><div class="stat g"><b>${hari}</b><span>Hari hadir</span></div><div class="stat"><b>${sesi}</b><span>Sesi masuk</span></div><div class="stat w"><b>${tl}×</b><span>Terlambat · ${durasi(tlm)}</span></div><div class="stat i"><b>${lain}</b><span>Izin/Sakit/TL</span></div></div>
       ${r.list.length ? '<button class="btn block gold mt" data-act="unduhRiwayat">Unduh laporan bulan ini (Excel)</button>' : ''}
       ${grupHari(r.list).map(g => `<div class="card mt"><b>${esc(tglIndo(g.t))}</b><div class="list tl">${g.items.map(x => `<div><div class="mono jam"><b>${esc(x.jam)}</b></div>
         <div class="grow"><div>${esc(ringkasEntri(x))}</div>${x.jarak !== '' && x.jarak != null ? `<div class="small muted">${esc(x.jarak)} m dari titik</div>` : ''}</div>${pillJenis(x)}</div>`).join('')}</div></div>`).join('')}
@@ -386,7 +390,7 @@ function htmlRiwayat() {
 }
 function pillJenis(x) {
   if (x.jenis === 'Hadir') return x.status === 'Terlambat' ? `<span class="pill warn">Terlambat ${esc(x.telat_menit)}m</span>` : '<span class="pill">Tepat waktu</span>';
-  if (x.jenis === 'Bimbel') return '<span class="pill info">Bimbel</span>';
+  if (KEG.includes(x.jenis)) return `<span class="pill info">${esc(x.jenis)}</span>`;
   if (x.jenis === 'Pulang') return '<span class="pill gray">Pulang</span>';
   return `<span class="pill ${x.jenis === 'Sakit' ? 'bad' : 'info'}">${esc(x.jenis)}</span>`;
 }
@@ -464,9 +468,9 @@ async function tesLokasi(btn) {
 /* ======================================================================
    LAYAR PRESENSI
    ====================================================================== */
-const PERLU_LOK = ['Hadir', 'Bimbel', 'Pulang'];
-const SEG = ['Hadir', 'Bimbel', 'Pulang', 'Izin', 'Sakit', 'Tugas Luar'];
-function perluFoto(j) { const c = S.cfg; return (j === 'Hadir' || j === 'Bimbel') ? c.selfie_wajib !== 'T' : (j === 'Pulang' ? c.selfie_pulang === 'Y' : false); }
+const PERLU_LOK = ['Hadir', 'Bimbel', 'Ekskul', 'Pulang'];
+const SEG = ['Hadir', 'Bimbel', 'Ekskul', 'Pulang', 'Izin', 'Sakit', 'Tugas Luar'];
+function perluFoto(j) { const c = S.cfg; return masukJ(j) ? c.selfie_wajib !== 'T' : (j === 'Pulang' ? c.selfie_pulang === 'Y' : false); }
 function posValid(co) {
   const c = S.cfg, d = jarakM(co.latitude, co.longitude, c.lat, c.lng);
   return co.accuracy <= c.maks_akurasi && d <= c.radius + Math.min(co.accuracy, c.toleransi_lokasi || 0);
@@ -534,7 +538,7 @@ function renderAbsen() {
     cards.push(`<div class="card"><div class="step"><i>${++n}</i> Mulai mengajar di jam ke</div><select id="jamke" class="inp">${opsi}</select>
       <p class="small muted" style="margin:6px 0 0">Pilih jam pelajaran tempat Anda masuk. Boleh masuk lebih dari sekali sehari (misalnya jam ke-1 lalu jam ke-8). Keterlambatan dihitung dari jam ini.</p></div>`);
   }
-  if (j === 'Bimbel') cards.push(`<div class="card"><div class="step"><i>${++n}</i> Nama bimbel</div><input id="ket" class="inp" placeholder="Contoh: Bimbel Tahfidz" value="${esc(a.ket)}" autocomplete="off"><p class="small muted" style="margin:6px 0 0">Bimbel tidak terikat jam pelajaran; cukup tulis namanya.</p></div>`);
+  if (KEG.includes(j)) cards.push(`<div class="card"><div class="step"><i>${++n}</i> Nama ${j.toLowerCase()}</div><input id="ket" class="inp" placeholder="${j === 'Ekskul' ? 'Contoh: Ekskul Pramuka' : 'Contoh: Bimbel Tahfidz'}" value="${esc(a.ket)}" autocomplete="off"><p class="small muted" style="margin:6px 0 0">${j} tidak terikat jam pelajaran; cukup tulis namanya.</p></div>`);
   if (foto) cards.push(`<div class="card"><div class="step"><i class="${a.foto ? 'done' : 'todo'}">${a.foto ? '✓' : ++n}</i> Selfie</div>
       <div class="selfie ${a.foto ? 'has' : ''}">${a.foto ? `<img src="${a.foto}" alt="Selfie Anda">` : `<div>${ICON.cam}<div class="small mt">Belum ada foto</div></div>`}</div>
       <input id="foto" type="file" accept="image/*" capture="user" class="hide">
@@ -542,10 +546,10 @@ function renderAbsen() {
   if (!lok) cards.push(`<div class="card"><label class="field" style="margin-top:0"><span>Keterangan ${esc(j)} (wajib)</span><textarea id="ket" class="inp" placeholder="${j === 'Sakit' ? 'Contoh: demam, istirahat di rumah' : j === 'Izin' ? 'Contoh: keperluan keluarga' : 'Contoh: mengikuti pelatihan di …'}">${esc(a.ket)}</textarea></label>
       <p class="small muted">Untuk ${esc(j)}, lokasi dan selfie tidak diwajibkan.</p></div>`);
   if (j === 'Pulang') {
-    const ada = (S.today || []).some(x => x.jenis === 'Hadir' || x.jenis === 'Bimbel');
+    const ada = (S.today || []).some(x => masukJ(x.jenis));
     cards.push(`<div class="alert ${ada ? '' : 'warn'}">${ada ? 'Presensi pulang dicatat lengkap dengan jam, menit, dan detik.' : 'Belum ada presensi masuk hari ini. Pulang tetap bisa dicatat.'}</div>`);
   }
-  const kirimLbl = { Hadir: 'Kirim presensi masuk', Bimbel: 'Kirim presensi bimbel', Pulang: 'Kirim presensi pulang' }[j] || 'Kirim ' + j;
+  const kirimLbl = { Hadir: 'Kirim presensi masuk', Bimbel: 'Kirim presensi bimbel', Ekskul: 'Kirim presensi ekskul', Pulang: 'Kirim presensi pulang' }[j] || 'Kirim ' + j;
   sh.innerHTML = `<div class="bar"><button class="btn sm ghost" data-act="tutupAbsen" ${a.sending ? 'disabled' : ''}>${ICON.x} Tutup</button><b>Presensi — ${esc(fmtJam(nowMs(), false))}</b></div>
     <div class="inner"><div class="seg s6">${seg}</div><div class="mt">${cards.join('')}
       ${a.err ? `<div class="alert bad">${esc(a.err)}</div>` : ''}
@@ -619,7 +623,7 @@ function admRender() { const el = $('#adm'); if (el) el.innerHTML = admBody(); }
 function loadingHtml() { return '<p class="muted center mt2"><span class="spin"></span> Memuat…</p>'; }
 
 /* --- Hari ini --- */
-const singkat = e => e.jenis === 'Hadir' ? `Masuk J${e.jam_ke}` : e.jenis === 'Bimbel' ? `Bimbel ${e.keterangan}` : e.jenis === 'Pulang' ? 'Pulang' : e.jenis;
+const singkat = e => e.jenis === 'Hadir' ? `Masuk J${e.jam_ke}` : KEG.includes(e.jenis) ? `${e.jenis} ${e.keterangan}` : e.jenis === 'Pulang' ? 'Pulang' : e.jenis;
 function admHari() {
   const A = S.adm; if (!A.tgl) A.tgl = fmtTgl(nowMs());
   const d = A.dash;
@@ -702,7 +706,7 @@ async function unduhLog(btn) {
     l.forEach(x => {
       const k = x.tanggal + '|' + x.guru_id; const o = g[k] || (g[k] = { t: x.tanggal, nama: x.nama, jab: x.jabatan, masuk: '', pulang: '', sesi: 0, bimbel: [], lain: [] });
       if (x.jenis === 'Hadir') { o.sesi++; if (!o.masuk || x.jam < o.masuk) o.masuk = x.jam; }
-      else if (x.jenis === 'Bimbel') { o.bimbel.push(x.keterangan); if (!o.masuk || x.jam < o.masuk) o.masuk = x.jam; }
+      else if (KEG.includes(x.jenis)) { o.bimbel.push(x.jenis + ' ' + x.keterangan); if (!o.masuk || x.jam < o.masuk) o.masuk = x.jam; }
       else if (x.jenis === 'Pulang') { if (x.jam > o.pulang) o.pulang = x.jam; }
       else o.lain.push(x.jenis + (x.keterangan ? ': ' + x.keterangan : ''));
     });
@@ -710,7 +714,7 @@ async function unduhLog(btn) {
     const f = S.adm.logF, wb = XLSX.utils.book_new();
     const w1 = XLSX.utils.aoa_to_sheet([['Tanggal', 'Hari', 'Nama', 'Jabatan', 'Jenis', 'Keterangan', 'Jam (HH:MM:SS)', 'Jam ke', 'Status', 'Terlambat (menit)', 'Jarak (m)', 'Akurasi GPS (m)'], ...rinci]);
     w1['!cols'] = [{ wch: 12 }, { wch: 9 }, { wch: 36 }, { wch: 14 }, { wch: 11 }, { wch: 24 }, { wch: 15 }, { wch: 7 }, { wch: 13 }, { wch: 16 }, { wch: 10 }, { wch: 15 }];
-    const w2 = XLSX.utils.aoa_to_sheet([['Tanggal', 'Hari', 'Nama', 'Jabatan', 'Masuk pertama', 'Pulang terakhir', 'Jumlah sesi mengajar', 'Bimbel', 'Izin / Sakit / Tugas luar'], ...harian]);
+    const w2 = XLSX.utils.aoa_to_sheet([['Tanggal', 'Hari', 'Nama', 'Jabatan', 'Masuk pertama', 'Pulang terakhir', 'Jumlah sesi mengajar', 'Bimbel / Ekskul', 'Izin / Sakit / Tugas luar'], ...harian]);
     w2['!cols'] = [{ wch: 12 }, { wch: 9 }, { wch: 36 }, { wch: 14 }, { wch: 14 }, { wch: 15 }, { wch: 20 }, { wch: 26 }, { wch: 28 }];
     XLSX.utils.book_append_sheet(wb, w1, 'Rincian'); XLSX.utils.book_append_sheet(wb, w2, 'Harian');
     const unik = new Set(l.map(x => x.guru_id));
@@ -728,7 +732,7 @@ function modalManual(rec) {
     <div class="row"><label class="field grow"><span>Tanggal</span><input id="mt" class="inp" type="date" value="${esc(r.tanggal)}"></label><label class="field grow"><span>Jam</span><input id="mj" class="inp" type="time" step="1" value="${esc(String(r.jam).slice(0, 8))}"></label></div>
     <label class="field"><span>Jenis</span><select id="mjn" class="inp">${SEG.map(j => `<option value="${j}" ${j === r.jenis ? 'selected' : ''}>${esc(lbl(j))}</option>`).join('')}</select></label>
     <label class="field"><span>Mulai jam ke- (khusus Masuk; kosong = otomatis)</span><select id="mjk" class="inp"><option value="">Otomatis</option>${S.cfg.jam.map(j => `<option value="${j.k}" ${String(r.jam_ke) === String(j.k) ? 'selected' : ''}>Jam ke-${j.k} (${j.s})</option>`).join('')}</select></label>
-    <label class="field"><span>Keterangan / nama bimbel</span><input id="mk" class="inp" value="${esc(r.keterangan)}"></label>
+    <label class="field"><span>Keterangan / nama bimbel atau ekskul</span><input id="mk" class="inp" value="${esc(r.keterangan)}"></label>
     <div class="row mt"><button class="btn ghost grow" data-act="closeModal">Batal</button><button class="btn grow" data-act="simpanManual" data-id="${esc(r.id || '')}">Simpan</button></div>`);
 }
 async function simpanManual(btn) {
@@ -741,23 +745,41 @@ async function simpanManual(btn) {
 
 /* --- Rekap --- */
 function admRekap() {
-  const A = S.adm, f = A.rekapF || (A.rekapF = { dari: awalBulan(), sampai: fmtTgl(nowMs()), jab: '', cari: '' });
+  const A = S.adm, f = A.rekapF || (A.rekapF = { dari: awalBulan(), sampai: fmtTgl(nowMs()), jab: '', cari: '', kat: '' });
   const jabs = A.rekap ? [...new Set(A.rekap.map(r => r.jabatan))].sort() : [];
   const filt = `<div class="filters"><label class="field"><span>Dari</span><input id="rdari" class="inp" type="date" value="${esc(f.dari)}"></label>
     <label class="field"><span>Sampai</span><input id="rsampai" class="inp" type="date" value="${esc(f.sampai)}"></label>
     <label class="field"><span>Jabatan</span><select id="rjab" class="inp"><option value="">Semua</option>${jabs.map(j => `<option ${j === f.jab ? 'selected' : ''}>${esc(j)}</option>`).join('')}</select></label>
+    <label class="field"><span>Tampilkan</span><select id="rkat" class="inp">${KAT_REKAP.map(k => `<option value="${k[0]}" ${k[0] === (f.kat || '') ? 'selected' : ''}>${esc(k[1])}</option>`).join('')}</select></label>
     <label class="field grow"><span>Cari guru</span><input id="rcari" class="inp" type="search" value="${esc(f.cari)}" placeholder="Nama…"></label>
     <button class="btn" data-act="muatRekap" style="min-height:48px">Tampilkan</button></div>`;
   if (!A.rekap) return filt + loadingHtml();
   return `${filt}<div id="rkp">${admRekapIsi()}</div>`;
 }
-const rekapFiltered = () => { const f = S.adm.rekapF, q = (f.cari || '').trim().toLowerCase(); return S.adm.rekap.filter(r => (!f.jab || r.jabatan === f.jab) && r.nama.toLowerCase().includes(q)); };
+const KAT_REKAP = [['', 'Semua kegiatan'], ['reg', 'Mengajar jam ke-1 s.d. 7'], ['j89', 'Mengajar jam ke-8 dan 9 (satu laporan)'], ['bimbel', 'Bimbel'], ['ekskul', 'Ekskul']];
+const rekapNama = k => (KAT_REKAP.find(x => x[0] === (k || '')) || KAT_REKAP[0])[1];
+const mnt = r => r ? durasi(r) : '-';
+// kolom tiap tampilan: [judul, angka?, fungsi nilai tampil, fungsi nilai Excel]
+function rekapKolom(kat) {
+  const T = (h, n, f, x) => [h, n, f, x || f];
+  if (kat === 'reg') return [T('Hari hadir', 1, r => r.reg.hari), T('Sesi masuk', 1, r => r.reg.sesi), T('Terlambat', 1, r => r.reg.terlambat + '×', r => r.reg.terlambat), T('Total terlambat', 1, r => mnt(r.reg.telat_menit), r => r.reg.telat_menit)];
+  if (kat === 'j89') return [T('Hari hadir', 1, r => r.j89.hari), T('Jam ke-8', 1, r => r.j89.j8), T('Jam ke-9', 1, r => r.j89.j9), T('Total sesi', 1, r => r.j89.sesi), T('Terlambat', 1, r => r.j89.terlambat + '×', r => r.j89.terlambat), T('Total terlambat', 1, r => mnt(r.j89.telat_menit), r => r.j89.telat_menit)];
+  if (kat === 'bimbel') return [T('Hari', 1, r => r.kb.hari), T('Jumlah masuk', 1, r => r.kb.jumlah), T('Nama bimbel', 0, r => r.kb.daftar)];
+  if (kat === 'ekskul') return [T('Hari', 1, r => r.ke.hari), T('Jumlah masuk', 1, r => r.ke.jumlah), T('Nama ekskul', 0, r => r.ke.daftar)];
+  return [T('Hari hadir', 1, r => r.hadir), T('Jam 1–7', 1, r => r.reg.sesi), T('Jam 8–9', 1, r => r.j89.sesi), T('Bimbel', 1, r => r.bimbel), T('Ekskul', 1, r => r.ekskul), T('Terlambat', 1, r => r.terlambat + '×', r => r.terlambat), T('Total terlambat', 1, r => mnt(r.telat_menit), r => r.telat_menit), T('Izin', 1, r => r.izin), T('Sakit', 1, r => r.sakit), T('T. Luar', 1, r => r.tl)];
+}
+const rekapAda = (r, kat) => !kat || (kat === 'reg' ? r.reg.sesi : kat === 'j89' ? r.j89.sesi : kat === 'bimbel' ? r.kb.jumlah : r.ke.jumlah) > 0;
+const rekapFiltered = () => { const f = S.adm.rekapF, q = (f.cari || '').trim().toLowerCase(); return S.adm.rekap.filter(r => (!f.jab || r.jabatan === f.jab) && r.nama.toLowerCase().includes(q) && rekapAda(r, f.kat)); };
 function admRekapIsi() {
-  const l = rekapFiltered();
-  const tot = l.reduce((a, r) => (a.h += r.hadir, a.s += r.sesi, a.b += r.bimbel, a.t += r.terlambat, a.i += r.izin, a.k += r.sakit, a.l += r.tl, a), { h: 0, s: 0, b: 0, t: 0, i: 0, k: 0, l: 0 });
-  return `<div class="row between mt wrap"><p class="small muted" style="margin:0">${l.length} guru · Hari hadir ${tot.h} · Sesi ${tot.s} · Bimbel ${tot.b} · Terlambat ${tot.t} · Izin ${tot.i} · Sakit ${tot.k} · TL ${tot.l}</p><button class="btn sm gold" data-act="unduh">Unduh rekap (Excel)</button></div>
-    <div class="tw mt"><table><thead><tr><th>No</th><th>Nama</th><th>Jabatan</th><th class="n">Hari hadir</th><th class="n">Sesi masuk</th><th class="n">Bimbel</th><th class="n">Terlambat</th><th class="n">Izin</th><th class="n">Sakit</th><th class="n">T. Luar</th></tr></thead><tbody>
-    ${l.map((r, i) => `<tr><td>${i + 1}</td><td>${esc(r.nama)}</td><td>${esc(r.jabatan)}</td><td class="n"><b>${r.hadir}</b></td><td class="n">${r.sesi}</td><td class="n">${r.bimbel}</td><td class="n">${r.terlambat}</td><td class="n">${r.izin}</td><td class="n">${r.sakit}</td><td class="n">${r.tl}</td></tr>`).join('')}</tbody></table></div>`;
+  const l = rekapFiltered(), kat = S.adm.rekapF.kat || '', K = rekapKolom(kat);
+  const ring = { '': () => `Hari hadir ${l.reduce((a, r) => a + r.hadir, 0)} · Jam 1–7 ${l.reduce((a, r) => a + r.reg.sesi, 0)} · Jam 8–9 ${l.reduce((a, r) => a + r.j89.sesi, 0)} · Bimbel ${l.reduce((a, r) => a + r.bimbel, 0)} · Ekskul ${l.reduce((a, r) => a + r.ekskul, 0)} · Terlambat ${l.reduce((a, r) => a + r.terlambat, 0)}× (${durasi(l.reduce((a, r) => a + r.telat_menit, 0))})`,
+    reg: () => `Sesi ${l.reduce((a, r) => a + r.reg.sesi, 0)} · Terlambat ${l.reduce((a, r) => a + r.reg.terlambat, 0)}× (${durasi(l.reduce((a, r) => a + r.reg.telat_menit, 0))})`,
+    j89: () => `Jam ke-8 ${l.reduce((a, r) => a + r.j89.j8, 0)} · Jam ke-9 ${l.reduce((a, r) => a + r.j89.j9, 0)} · Terlambat ${l.reduce((a, r) => a + r.j89.terlambat, 0)}× (${durasi(l.reduce((a, r) => a + r.j89.telat_menit, 0))})`,
+    bimbel: () => `Total masuk bimbel ${l.reduce((a, r) => a + r.kb.jumlah, 0)}`, ekskul: () => `Total masuk ekskul ${l.reduce((a, r) => a + r.ke.jumlah, 0)}` }[kat]();
+  return `<div class="row between mt wrap"><p class="small muted" style="margin:0"><b>${esc(rekapNama(kat))}</b> · ${l.length} guru · ${ring}</p><button class="btn sm gold" data-act="unduh">Unduh rekap (Excel)</button></div>
+    <div class="tw mt"><table><thead><tr><th>No</th><th>Nama</th><th>Jabatan</th>${K.map(k => `<th${k[1] ? ' class="n"' : ''}>${esc(k[0])}</th>`).join('')}</tr></thead><tbody>
+    ${l.map((r, i) => `<tr><td>${i + 1}</td><td>${esc(r.nama)}</td><td>${esc(r.jabatan)}</td>${K.map((k, j) => `<td${k[1] ? ' class="n"' : ''}>${j === 0 && k[1] ? '<b>' + esc(k[2](r)) + '</b>' : esc(k[2](r))}</td>`).join('')}</tr>`).join('')}
+    ${l.length ? '' : `<tr><td colspan="${3 + K.length}" class="muted center">Tidak ada data untuk filter ini.</td></tr>`}</tbody></table></div>`;
 }
 async function muatRekap() {
   const A = S.adm, f = A.rekapF; A.loading = true; A.rekap = null; admRender();
@@ -769,12 +791,14 @@ async function unduhExcel(btn) {
   busy(btn, true, 'Menyiapkan…');
   try {
     await loadXLSX();
-    const f = S.adm.rekapF;
-    const rows = rekapFiltered().map((r, i) => [i + 1, r.nama, r.jabatan, tglId(f.dari), tglId(f.sampai), r.hadir, r.sesi, r.bimbel, r.terlambat, r.izin, r.sakit, r.tl]);
-    const ws = XLSX.utils.aoa_to_sheet([['No.', 'Nama', 'Jabatan', 'Tanggal Awal', 'Tanggal Akhir', 'Hari Hadir', 'Sesi Masuk', 'Bimbel', 'Terlambat', 'Izin', 'Sakit', 'Tugas Luar'], ...rows]);
-    ws['!cols'] = [{ wch: 5 }, { wch: 38 }, { wch: 16 }, { wch: 13 }, { wch: 13 }, { wch: 11 }, { wch: 11 }, { wch: 8 }, { wch: 10 }, { wch: 7 }, { wch: 7 }, { wch: 11 }];
+    const f = S.adm.rekapF, kat = f.kat || '', K = rekapKolom(kat);
+    const rows = rekapFiltered().map((r, i) => [i + 1, r.nama, r.jabatan, tglId(f.dari), tglId(f.sampai), ...K.map(k => k[3](r))]);
+    const kh = K.map(k => k[0] === 'Total terlambat' ? 'Total terlambat (menit)' : k[0]);
+    const ws = XLSX.utils.aoa_to_sheet([['No.', 'Nama', 'Jabatan', 'Tanggal Awal', 'Tanggal Akhir', ...kh], ...rows]);
+    ws['!cols'] = [{ wch: 5 }, { wch: 38 }, { wch: 16 }, { wch: 13 }, { wch: 13 }, ...K.map(k => ({ wch: k[1] ? 14 : 40 }))];
     const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Rekap Presensi');
-    XLSX.writeFile(wb, `Rekap_Presensi_Guru_${f.dari}_sd_${f.sampai}.xlsx`);
+    const sf = { '': '', reg: '_Jam1-7', j89: '_Jam8-9', bimbel: '_Bimbel', ekskul: '_Ekskul' }[kat];
+    XLSX.writeFile(wb, `Rekap_Presensi_Guru${sf}_${f.dari}_sd_${f.sampai}.xlsx`);
   } catch (e) { toast(e.message || 'Gagal membuat Excel.'); }
   busy(btn, false);
 }
@@ -931,7 +955,7 @@ function admSetelan() {
     ${canEdit() ? '<button class="btn sm soft mt" data-act="lokasiSaya">Pakai lokasi saya saat ini</button>' : ''}
     <p class="small"><a href="https://www.google.com/maps?q=${esc(c.lat)},${esc(c.lng)}" target="_blank" rel="noopener">Lihat titik di Google Maps</a></p></div>
     <div class="card"><h3>Selfie</h3>
-    ${Y('selfie_wajib', 'Selfie saat masuk (mengajar / bimbel)', 'Wajib', 'Tidak diminta')}
+    ${Y('selfie_wajib', 'Selfie saat masuk (mengajar / bimbel / ekskul)', 'Wajib', 'Tidak diminta')}
     ${Y('selfie_pulang', 'Selfie saat pulang', 'Wajib', 'Tidak diminta')}
     ${F('selfie_px', 'Ukuran foto (sisi terpanjang, piksel)', 'number', '960 ≈ 0,7 megapiksel. Lebih besar = lebih jelas tapi lebih berat (maks. 1600).')}
     ${F('selfie_kualitas', 'Kualitas JPEG (0.3–0.95)', 'number', '0.7 baik untuk wajah dan ringan.')}</div>
@@ -1015,6 +1039,7 @@ document.addEventListener('change', async e => {
   else if (t.id === 'rdari') S.adm.rekapF.dari = t.value;
   else if (t.id === 'rsampai') S.adm.rekapF.sampai = t.value;
   else if (t.id === 'rjab') { S.adm.rekapF.jab = t.value; admRender(); }
+  else if (t.id === 'rkat') { S.adm.rekapF.kat = t.value; admRender(); }
 });
 document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'pin') { const b = $('[data-act="login"]'); if (b) b.click(); } if (e.key === 'Enter' && e.target.id === 'lcari') muatLog(); });
 window.addEventListener('resize', () => { clearTimeout(fitNames.t); fitNames.t = setTimeout(fitNames, 150); });
