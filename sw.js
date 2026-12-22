@@ -1,6 +1,6 @@
 // Service worker sederhana: jaringan dulu, cadangan dari cache (agar aplikasi tetap terbuka saat sinyal buruk).
-const CACHE = 'presensi-tmi-v2.2.0';
-const SHELL = ['./', 'index.html', 'style.css?v=2.2.0', 'config.js?v=2.2.0', 'app.js?v=2.2.0', 'logo.png', 'icon-192.png'];
+const CACHE = 'presensi-tmi-v2.3.0';
+const SHELL = ['./', 'index.html', 'style.css?v=2.3.0', 'config.js?v=2.3.0', 'app.js?v=2.3.0', 'logo.png', 'icon-192.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => {
   e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim()));

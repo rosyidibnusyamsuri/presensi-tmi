@@ -596,7 +596,7 @@ async function segarkan() {
    ====================================================================== */
 const canEdit = () => S.user && S.user.role === 'admin';
 function htmlAdmin() {
-  const subs = [['hari', 'Hari ini'], ['log', 'Log'], ['rekap', 'Rekap'], ['guru', 'Guru'], ['setelan', 'Setelan']];
+  const subs = [['hari', 'Hari ini'], ['log', 'Log'], ['rekap', 'Rekap'], ['user', 'Per guru'], ['guru', 'Guru'], ['setelan', 'Setelan']];
   return `${header('Panel admin')}<div class="pull"><div class="card" style="padding:10px 12px"><div class="tabs" style="padding:0">${subs.map(s => `<button class="${S.adm.sub === s[0] ? 'on' : ''}" data-act="sub" data-s="${s[0]}">${s[1]}</button>`).join('')}</div></div></div>
     <div class="page" id="adm">${admBody()}</div>`;
 }
@@ -604,6 +604,7 @@ function admBody() {
   switch (S.adm.sub) {
     case 'log': return admLog();
     case 'rekap': return admRekap();
+    case 'user': return admUser();
     case 'guru': return admGuru();
     case 'setelan': return admSetelan();
     default: return admHari();
@@ -614,6 +615,7 @@ function afterAdmin() {
   if (A.sub === 'hari') { if (!A.dash && !A.loading) muatDash(); startAuto(); } else stopAuto();
   if (A.sub === 'log' && !A.log && !A.loading) { A.logF = A.logF || { dari: fmtTgl(nowMs()), sampai: fmtTgl(nowMs()), cari: '' }; muatLog(); }
   if (A.sub === 'rekap' && !A.rekap && !A.loading) { A.rekapF = A.rekapF || { dari: awalBulan(), sampai: fmtTgl(nowMs()), jab: '' }; muatRekap(); }
+  if (A.sub === 'user') { A.uf = A.uf || { dari: awalBulan(), sampai: fmtTgl(nowMs()), id: '', nama: '' }; if (!A.guru && !A.loading) muatGuru(); }
   if ((A.sub === 'guru' || A.sub === 'setelan') && !A.guru && !A.loading) muatGuru();
 }
 let autoIv;
@@ -799,6 +801,60 @@ async function unduhExcel(btn) {
     const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Rekap Presensi');
     const sf = { '': '', reg: '_Jam1-7', j89: '_Jam8-9', bimbel: '_Bimbel', ekskul: '_Ekskul' }[kat];
     XLSX.writeFile(wb, `Rekap_Presensi_Guru${sf}_${f.dari}_sd_${f.sampai}.xlsx`);
+  } catch (e) { toast(e.message || 'Gagal membuat Excel.'); }
+  busy(btn, false);
+}
+
+/* --- Laporan per guru (rincian tanggal, jam masuk, jam pulang) --- */
+function admUser() {
+  const A = S.adm, f = A.uf || (A.uf = { dari: awalBulan(), sampai: fmtTgl(nowMs()), id: '', nama: '' });
+  const opts = (A.guru || []).slice().sort((a, b) => a.nama.localeCompare(b.nama)).map(g => `<option value="${esc(g.nama)}"></option>`).join('');
+  const filt = `<div class="filters"><label class="field"><span>Dari</span><input id="udari" class="inp" type="date" value="${esc(f.dari)}"></label>
+    <label class="field"><span>Sampai</span><input id="usampai" class="inp" type="date" value="${esc(f.sampai)}"></label>
+    <label class="field grow" style="flex:2"><span>Guru (ketik lalu pilih nama)</span><input id="ucari" class="inp" list="ulist" value="${esc(f.nama)}" placeholder="Ketik nama guru…" autocomplete="off"><datalist id="ulist">${opts}</datalist></label>
+    <button class="btn" data-act="muatUser" style="min-height:48px">Tampilkan</button></div>`;
+  if (!A.guru) return filt + loadingHtml();
+  if (A.uload) return filt + loadingHtml();
+  if (!A.ul) return filt + '<p class="muted center mt2">Pilih nama guru untuk melihat laporan rinci per tanggal.</p>';
+  const d = userHarian(A.ul), tl = d.reduce((a, o) => a + o.telat, 0);
+  return `${filt}<div class="row between mt wrap"><p class="small muted" style="margin:0"><b>${esc(A.ul.nama)}</b> · ${d.filter(o => o.masuk).length} hari hadir · belum absen pulang ${d.filter(o => o.masuk && !o.pulang).length} hari · terlambat ${d.filter(o => o.terlambat).length}× (${durasi(tl)})</p>
+    <button class="btn sm gold" data-act="unduhUser">Unduh laporan (Excel)</button></div>
+    <div class="tw mt"><table><thead><tr><th>No</th><th>Tanggal</th><th class="n">Jam masuk</th><th>Status masuk</th><th>Sesi / kegiatan</th><th class="n">Jam pulang</th><th>Keterangan</th></tr></thead><tbody>
+    ${d.map((o, i) => `<tr><td>${i + 1}</td><td>${esc(namaHari(o.t))}, ${esc(tglId(o.t))}</td><td class="n"><b>${esc(o.masuk || '-')}</b></td><td>${o.terlambat ? `<span class="pill warn">Terlambat ${esc(durasi(o.telat))}</span>` : (o.masuk && o.adaHadir ? '<span class="pill">Tepat waktu</span>' : '-')}</td><td>${esc(o.sesi || '-')}</td><td class="n"><b>${esc(o.pulang || '-')}</b></td><td>${esc(o.ket)}</td></tr>`).join('')}
+    ${d.length ? '' : '<tr><td colspan="7" class="muted center">Tidak ada data pada rentang tanggal ini.</td></tr>'}</tbody></table></div>`;
+}
+function userHarian(ul) {
+  const g = {};
+  ul.list.forEach(x => (g[x.tanggal] = g[x.tanggal] || []).push(x));
+  return Object.keys(g).sort().map(t => {
+    const it = g[t].sort((a, b) => a.jam < b.jam ? -1 : 1), msk = it.filter(x => masukJ(x.jenis)), plg = it.filter(x => x.jenis === 'Pulang');
+    const h = it.filter(x => x.jenis === 'Hadir'), tlh = h.filter(x => x.status === 'Terlambat'), lain = it.filter(x => ['Izin', 'Sakit', 'Tugas Luar'].includes(x.jenis));
+    return { t, masuk: msk.length ? msk[0].jam : '', adaHadir: h.length > 0, terlambat: tlh.length > 0, telat: tlh.reduce((a, x) => a + (Number(x.telat_menit) || 0), 0),
+      sesi: msk.map(x => (x.jenis === 'Hadir' ? `Jam ke-${x.jam_ke}` : `${x.jenis} ${x.keterangan}`) + ` (${x.jam})`).join('; '),
+      pulang: plg.length ? plg[plg.length - 1].jam : '', ket: [msk.length ? 'Hadir' : '', ...lain.map(x => x.jenis + (x.keterangan ? ': ' + x.keterangan : ''))].filter(Boolean).join('; '), items: it };
+  });
+}
+async function muatUser() {
+  const A = S.adm, f = A.uf;
+  if (!f.id) return toast('Pilih nama guru dari daftar yang muncul saat mengetik.');
+  A.uload = true; A.ul = null; admRender();
+  try { const r = await api('adminLog', { dari: f.dari, sampai: f.sampai, guru_id: f.id }, { timeout: 60000 }); A.ul = { id: f.id, nama: f.nama, dari: f.dari, sampai: f.sampai, list: r.log }; }
+  catch (e) { toast(e.message); }
+  A.uload = false; admRender();
+}
+async function unduhUser(btn) {
+  const ul = S.adm.ul; if (!ul) return;
+  busy(btn, true, 'Menyiapkan…');
+  try {
+    await loadXLSX();
+    const d = userHarian(ul);
+    const rows = d.map((o, i) => [i + 1, tglId(o.t), namaHari(o.t), o.masuk, o.adaHadir ? (o.terlambat ? 'Terlambat' : 'Tepat Waktu') : '-', o.terlambat ? o.telat : '', o.sesi, o.pulang, o.ket]);
+    const ws = XLSX.utils.aoa_to_sheet([['No.', 'Tanggal', 'Hari', 'Jam Masuk (HH:MM:SS)', 'Status Masuk', 'Terlambat (menit)', 'Sesi / Kegiatan', 'Jam Pulang (HH:MM:SS)', 'Keterangan'], ...rows]);
+    ws['!cols'] = [{ wch: 5 }, { wch: 12 }, { wch: 9 }, { wch: 18 }, { wch: 14 }, { wch: 16 }, { wch: 50 }, { wch: 20 }, { wch: 30 }];
+    const rin = ul.list.slice().sort((a, b) => (a.tanggal + a.jam) < (b.tanggal + b.jam) ? -1 : 1).map(x => [tglId(x.tanggal), namaHari(x.tanggal), lbl(x.jenis), x.jam, x.jenis === 'Hadir' ? x.jam_ke : '', x.jenis === 'Hadir' ? x.status : '', x.keterangan || '', x.jarak === '' ? '' : x.jarak]);
+    const w2 = XLSX.utils.aoa_to_sheet([['Tanggal', 'Hari', 'Jenis', 'Jam (HH:MM:SS)', 'Jam ke', 'Status', 'Keterangan', 'Jarak (m)'], ...rin]);
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Per tanggal'); XLSX.utils.book_append_sheet(wb, w2, 'Rincian');
+    XLSX.writeFile(wb, `Laporan_${ul.nama.replace(/[^A-Za-z0-9]+/g, '_').slice(0, 40)}_${ul.dari}_sd_${ul.sampai}.xlsx`);
   } catch (e) { toast(e.message || 'Gagal membuat Excel.'); }
   busy(btn, false);
 }
@@ -1003,6 +1059,7 @@ const ACT = {
   muatLog: () => muatLog(), manual: async () => { if (!S.adm.guru) await muatGuru(); modalManual(); },
   edit: b => { const r = S.adm.log.find(x => x.id === b.dataset.id); if (r) modalManual(r); }, simpanManual: b => simpanManual(b),
   hapus: async b => { if (!confirm('Hapus data presensi ini? Foto ikut terhapus.')) return; try { await api('adminHapus', { id: b.dataset.id }); toast('Dihapus.'); S.adm.dash = null; muatLog(); } catch (e) { toast(e.message); } },
+  muatUser: () => muatUser(), unduhUser: b => unduhUser(b),
   muatRekap: () => muatRekap(), unduh: b => unduhExcel(b),
   guruBaru: () => modalGuru(), adminBaru: () => modalGuru(null, { id: '', nama: 'Admin ', jabatan: 'Administrator', role: 'admin', aktif: 'Y' }),
   impor: () => modalImpor(), imporGo: b => imporGo(b), unduhPin: b => unduhPin(b),
@@ -1040,6 +1097,9 @@ document.addEventListener('change', async e => {
   else if (t.id === 'rsampai') S.adm.rekapF.sampai = t.value;
   else if (t.id === 'rjab') { S.adm.rekapF.jab = t.value; admRender(); }
   else if (t.id === 'rkat') { S.adm.rekapF.kat = t.value; admRender(); }
+  else if (t.id === 'udari') S.adm.uf.dari = t.value;
+  else if (t.id === 'usampai') S.adm.uf.sampai = t.value;
+  else if (t.id === 'ucari') { const g = (S.adm.guru || []).find(x => x.nama.toLowerCase() === t.value.trim().toLowerCase()); S.adm.uf.id = g ? g.id : ''; S.adm.uf.nama = g ? g.nama : t.value; if (g) muatUser(); }
 });
 document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'pin') { const b = $('[data-act="login"]'); if (b) b.click(); } if (e.key === 'Enter' && e.target.id === 'lcari') muatLog(); });
 window.addEventListener('resize', () => { clearTimeout(fitNames.t); fitNames.t = setTimeout(fitNames, 150); });
