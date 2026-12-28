@@ -71,6 +71,14 @@ function grupHari(list) {
   const m = {}; list.forEach(x => (m[x.tanggal] = m[x.tanggal] || []).push(x));
   return Object.keys(m).sort().reverse().map(t => ({ t, items: m[t].sort((a, b) => a.jam < b.jam ? -1 : 1) }));
 }
+const adaMasukHari = () => (S.today || []).some(x => masukJ(x.jenis));
+const pulangHari = () => (S.today || []).filter(x => x.jenis === 'Pulang').slice(-1)[0];
+// pulang dibuka bila ada masuk setelah pulang terakhir (atau belum pernah pulang)
+function bisaPulang() {
+  let m = '', p = '';
+  (S.today || []).forEach(x => { if (masukJ(x.jenis) && x.jam > m) m = x.jam; if (x.jenis === 'Pulang' && x.jam > p) p = x.jam; });
+  return !!m && (!p || m > p);
+}
 function fitNames() {   // kecilkan huruf supaya nama muat satu baris selebar layar
   document.querySelectorAll('.fit').forEach(el => {
     el.style.fontSize = ''; let fs = parseFloat(getComputedStyle(el).fontSize);
@@ -142,31 +150,35 @@ function keluarLokal(msg) {
 
 /* ---------- lokasi ---------- */
 function ambilLokasi(onUpdate, cek) {
-  // cek(coords) → true bila posisi sudah memenuhi syarat presensi. Berhenti lebih cepat saat sudah valid.
+  // Strategi untuk di dalam gedung: jalankan GPS presisi DAN lokasi jaringan (Wi-Fi/seluler) bersamaan,
+  // pakai fix mana pun yang sudah memenuhi syarat; terakhir coba lokasi tersimpan (maks 10 menit).
   return new Promise((resolve, reject) => {
     if (!('geolocation' in navigator)) return reject({ code: 0 });
-    let best = null, valid = null, lastErr = null, done = false, fb = false;
-    const t0 = Date.now();
+    let best = null, valid = null, lastErr = null, done = false, last = false;
+    const t0 = Date.now(), G = navigator.geolocation;
     const take = p => {
+      if (!p || !p.coords) return;
       if (!best || p.coords.accuracy < best.coords.accuracy) best = p;
       if (cek && cek(p.coords) && (!valid || p.coords.accuracy < valid.coords.accuracy)) valid = p;
-      onUpdate && onUpdate(best.coords.accuracy);
+      onUpdate && best && onUpdate(best.coords.accuracy);
+      cekSelesai();
+    };
+    const cekSelesai = () => {
+      if (!best) return; const el = Date.now() - t0;
+      if (best.coords.accuracy <= 25 || (valid && el >= 1500) || el >= 12000) fin();
     };
     const fin = err => {
-      if (done) return; done = true; clearInterval(iv); navigator.geolocation.clearWatch(wid);
+      if (done) return; done = true; clearInterval(iv); G.clearWatch(wid);
       const pick = valid || best;
       pick ? resolve({ lat: pick.coords.latitude, lng: pick.coords.longitude, acc: pick.coords.accuracy }) : reject(err || lastErr || { code: 3 });
     };
-    const wid = navigator.geolocation.watchPosition(p => {
-      take(p);
-      if (best.coords.accuracy <= 20 || (valid && Date.now() - t0 >= 2000)) fin();
-    }, e => { lastErr = e; if (e.code === 1) fin(e); }, { enableHighAccuracy: true, maximumAge: 0, timeout: 30000 });
+    const bad = e => { lastErr = (lastErr && lastErr.code === 1) ? lastErr : e; if (e && e.code === 1) fin(e); };
+    const wid = G.watchPosition(take, bad, { enableHighAccuracy: true, maximumAge: 0, timeout: 40000 });
+    G.getCurrentPosition(take, bad, { enableHighAccuracy: false, maximumAge: 120000, timeout: 15000 });   // lokasi jaringan: cepat di dalam gedung
     const iv = setInterval(() => {
       const el = Date.now() - t0;
-      if (!best && !fb && el >= 6000) {      // GPS belum dapat (di dalam gedung) → coba lokasi jaringan/Wi-Fi
-        fb = true; navigator.geolocation.getCurrentPosition(take, e => { lastErr = lastErr || e; }, { enableHighAccuracy: false, maximumAge: 60000, timeout: 12000 });
-      }
-      if (best && el >= 10000) fin(); else if (el >= 30000) fin();
+      if (!best && !last && el >= 16000) { last = true; G.getCurrentPosition(take, bad, { enableHighAccuracy: false, maximumAge: 600000, timeout: 10000 }); }
+      cekSelesai(); if (el >= 40000) fin();
     }, 300);
   });
 }
@@ -185,8 +197,8 @@ function panduanLokasi(code) {
   const pc = `<ol><li>Klik ikon gembok/pengaturan di kolom alamat → izinkan <b>Lokasi</b>.</li><li>Muat ulang halaman.</li></ol>`;
   const cara = IS_IOS ? ios : IS_ANDROID ? and : pc;
   if (code === 1) return `<b>Izin lokasi ditolak.</b>${cara}`;
-  if (code === 2) return `<b>Lokasi tidak tersedia.</b> Nyalakan GPS/Layanan Lokasi dan pindah ke tempat terbuka (halaman/luar ruangan), lalu cek ulang.`;
-  if (code === 3) return `<b>Sinyal GPS belum didapat.</b> Pindah ke tempat terbuka, tunggu beberapa detik, lalu cek ulang.${IS_IOS ? ' Pastikan <b>Lokasi Tepat</b> aktif untuk Safari.' : ''}`;
+  if (code === 2) return `<b>Lokasi tidak tersedia.</b> Nyalakan GPS/Layanan Lokasi dan <b>Wi-Fi</b> (tidak harus tersambung), lalu cek ulang. Jika masih gagal, geser ke dekat pintu atau jendela.`;
+  if (code === 3) return `<b>Sinyal GPS belum didapat.</b> Di dalam ruangan: nyalakan <b>Wi-Fi</b> (tidak harus tersambung) dan <b>Mode lokasi akurasi tinggi</b>, geser ke dekat pintu atau jendela, lalu tekan Cek ulang.${IS_IOS ? ' Pastikan <b>Lokasi Tepat</b> aktif untuk Safari.' : ''}`;
   return `<b>Browser ini tidak mendukung lokasi.</b> Buka dengan Safari (iPhone) atau Chrome (Android).`;
 }
 function peringatanBrowser() {
@@ -354,7 +366,8 @@ function htmlHome() {
   } else {
     status = `<div class="status idle"><div class="ico">${ICON.clock}</div><div class="grow"><b style="font-size:1.1rem">Belum presensi hari ini</b><div class="muted small">Tekan Masuk saat mulai mengajar.</div></div></div>`;
   }
-  const tombol = `<div class="row mt"><button class="btn grow" data-act="mulaiAbsen" data-j="Hadir">${ICON.pin} ${adaMasuk ? 'Masuk lagi' : 'Masuk'}</button><button class="btn grow gold" data-act="mulaiAbsen" data-j="Pulang">Pulang</button></div>
+  const tombol = `<div class="row mt"><button class="btn grow" data-act="mulaiAbsen" data-j="Hadir">${ICON.pin} ${adaMasuk ? 'Masuk lagi' : 'Masuk'}</button>${bisaPulang() ? '<button class="btn grow gold" data-act="mulaiAbsen" data-j="Pulang">Pulang</button>' : pulangHari() ? `<button class="btn grow gold" disabled>Sudah pulang ${esc(pulangHari().jam)}</button>` : '<button class="btn grow gold" disabled title="Presensi masuk dulu">Pulang</button>'}</div>
+    ${!adaMasuk ? '<p class="small muted" style="margin:6px 0 0">Tombol Pulang aktif setelah Anda presensi masuk.</p>' : pulangHari() && !bisaPulang() ? '<p class="small muted" style="margin:6px 0 0">Jika mengajar lagi (jam ke-8/9, bimbel, atau ekskul), tekan Masuk lagi; Pulang aktif kembali setelahnya.</p>' : ''}
     <div class="row mt"><button class="btn grow ghost" data-act="mulaiAbsen" data-j="Bimbel">Masuk bimbel</button><button class="btn grow ghost" data-act="mulaiAbsen" data-j="Ekskul">Masuk ekskul</button></div>
     <div class="row mt"><button class="btn grow ghost" data-act="mulaiAbsen" data-j="Izin">Izin / Sakit / Tugas luar</button></div>`;
   const geser = Math.abs(S.offset) > 120000 ? `<div class="alert warn mt"><b>Jam HP Anda tidak sesuai</b> (selisih ${Math.round(Math.abs(S.offset) / 60000)} menit). Presensi memakai jam server, bukan jam HP.</div>` : '';
@@ -482,6 +495,7 @@ function siapAbsen() {
   if (PERLU_LOK.includes(j) && !lokOk(a)) return false;
   if (perluFoto(j) && !a.foto) return false;
   if (j !== 'Hadir' && j !== 'Pulang' && !a.ket.trim()) return false;
+  if (j === 'Pulang' && !bisaPulang()) return false;
   return true;
 }
 function autoJamKe() {
@@ -497,6 +511,7 @@ function jamKeTersedia() {
   return k;
 }
 function mulaiAbsen(j) {
+  if (j === 'Pulang' && !bisaPulang()) return toast(pulangHari() ? `Pulang sudah tercatat pukul ${pulangHari().jam}. Untuk pulang lagi, presensi masuk dulu.` : 'Presensi masuk dulu sebelum presensi pulang.', 4500);
   S.ab = { jenis: j || 'Hadir', pos: null, posState: 'idle', posErr: null, acc: null, dist: null, foto: null, jamKe: jamKeTersedia(), ket: '', err: '', sending: false };
   renderAbsen(); if (PERLU_LOK.includes(S.ab.jenis)) cekLokasi();
 }
@@ -529,7 +544,7 @@ function renderAbsen() {
   const a = S.ab, c = S.cfg; if (!a) return;
   let sh = $('#sheet'); if (!sh) { sh = document.createElement('div'); sh.className = 'sheet'; sh.id = 'sheet'; document.body.appendChild(sh); }
   const j = a.jenis, lok = PERLU_LOK.includes(j), foto = perluFoto(j);
-  const seg = SEG.map(s => `<button class="${j === s ? 'on' : ''}" data-act="jenis" data-j="${s}">${esc(lbl(s))}</button>`).join('');
+  const seg = SEG.map(s => { const off = s === 'Pulang' && !bisaPulang(); return `<button class="${j === s ? 'on' : ''}" ${off ? 'disabled style="opacity:.4"' : ''} data-act="jenis" data-j="${s}">${esc(lbl(s))}</button>`; }).join('');
   let n = 0; const cards = [];
   if (lok) cards.push(cardLokasi(++n));
   if (j === 'Hadir') {
@@ -545,10 +560,7 @@ function renderAbsen() {
       <button class="btn block ${a.foto ? 'ghost' : ''} mt" data-act="ambilFoto">${ICON.cam} ${a.foto ? 'Ulangi selfie' : 'Ambil selfie'}</button></div>`);
   if (!lok) cards.push(`<div class="card"><label class="field" style="margin-top:0"><span>Keterangan ${esc(j)} (wajib)</span><textarea id="ket" class="inp" placeholder="${j === 'Sakit' ? 'Contoh: demam, istirahat di rumah' : j === 'Izin' ? 'Contoh: keperluan keluarga' : 'Contoh: mengikuti pelatihan di …'}">${esc(a.ket)}</textarea></label>
       <p class="small muted">Untuk ${esc(j)}, lokasi dan selfie tidak diwajibkan.</p></div>`);
-  if (j === 'Pulang') {
-    const ada = (S.today || []).some(x => masukJ(x.jenis));
-    cards.push(`<div class="alert ${ada ? '' : 'warn'}">${ada ? 'Presensi pulang dicatat lengkap dengan jam, menit, dan detik.' : 'Belum ada presensi masuk hari ini. Pulang tetap bisa dicatat.'}</div>`);
-  }
+  if (j === 'Pulang') cards.push('<div class="alert">Presensi pulang dicatat lengkap dengan jam, menit, dan detik. Jika Anda mengajar lagi setelah pulang, presensi masuk lagi lalu pulang lagi.</div>');
   const kirimLbl = { Hadir: 'Kirim presensi masuk', Bimbel: 'Kirim presensi bimbel', Ekskul: 'Kirim presensi ekskul', Pulang: 'Kirim presensi pulang' }[j] || 'Kirim ' + j;
   sh.innerHTML = `<div class="bar"><button class="btn sm ghost" data-act="tutupAbsen" ${a.sending ? 'disabled' : ''}>${ICON.x} Tutup</button><b>Presensi — ${esc(fmtJam(nowMs(), false))}</b></div>
     <div class="inner"><div class="seg s6">${seg}</div><div class="mt">${cards.join('')}
@@ -559,7 +571,7 @@ async function cekLokasi() {
   const a = S.ab; if (!a) return;
   a.posState = 'loading'; a.acc = null; a.err = ''; renderAbsen();
   try {
-    const p = await ambilLokasi(acc => { if (S.ab === a) { a.acc = acc; const el = $('#sheet .gps .small'); if (el) el.textContent = `Akurasi saat ini ±${Math.round(acc)} m. Tunggu beberapa detik. Di dalam gedung, dekati jendela.`; } }, posValid);
+    const p = await ambilLokasi(acc => { if (S.ab === a) { a.acc = acc; const el = $('#sheet .gps .small'); if (el) el.textContent = `Akurasi saat ini ±${Math.round(acc)} m. Tunggu beberapa detik; di dalam gedung, dekati pintu atau jendela.`; } }, posValid);
     if (S.ab !== a) return;
     a.pos = p; a.dist = Math.round(jarakM(p.lat, p.lng, S.cfg.lat, S.cfg.lng)); a.posState = 'ok';
   } catch (e) { if (S.ab !== a) return; a.posState = 'err'; a.posErr = e && e.code != null ? e.code : 3; }
@@ -831,7 +843,7 @@ function userHarian(ul) {
     const h = it.filter(x => x.jenis === 'Hadir'), tlh = h.filter(x => x.status === 'Terlambat'), lain = it.filter(x => ['Izin', 'Sakit', 'Tugas Luar'].includes(x.jenis));
     return { t, masuk: msk.length ? msk[0].jam : '', adaHadir: h.length > 0, terlambat: tlh.length > 0, telat: tlh.reduce((a, x) => a + (Number(x.telat_menit) || 0), 0),
       sesi: msk.map(x => (x.jenis === 'Hadir' ? `Jam ke-${x.jam_ke}` : `${x.jenis} ${x.keterangan}`) + ` (${x.jam})`).join('; '),
-      pulang: plg.length ? plg[plg.length - 1].jam : '', ket: [msk.length ? 'Hadir' : '', ...lain.map(x => x.jenis + (x.keterangan ? ': ' + x.keterangan : ''))].filter(Boolean).join('; '), items: it };
+      pulang: plg.map(x => x.jam).join('; '), ket: [msk.length ? 'Hadir' : '', ...lain.map(x => x.jenis + (x.keterangan ? ': ' + x.keterangan : ''))].filter(Boolean).join('; '), items: it };
   });
 }
 async function muatUser() {
@@ -1040,7 +1052,7 @@ const ACT = {
   tab: b => { S.tab = b.dataset.t; if (S.tab !== 'admin') stopAuto(); render(); window.scrollTo(0, 0); },
   tutupPasang: () => { LS.set('hidepasang', '1'); render(); },
   mulaiAbsen: b => mulaiAbsen(b.dataset.j || 'Hadir'),
-  jenis: b => { S.ab.jenis = b.dataset.j; S.ab.ket = ''; S.ab.err = ''; if (PERLU_LOK.includes(S.ab.jenis) && S.ab.posState === 'idle') cekLokasi(); else renderAbsen(); },
+  jenis: b => { if (b.disabled) return; S.ab.jenis = b.dataset.j; S.ab.ket = ''; S.ab.err = ''; if (PERLU_LOK.includes(S.ab.jenis) && S.ab.posState === 'idle') cekLokasi(); else renderAbsen(); },
   cekLokasi: () => cekLokasi(),
   unduhRiwayat: b => unduhRiwayat(b), unduhLog: b => unduhLog(b),
   ambilFoto: () => bukaKamera(),
