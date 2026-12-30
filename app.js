@@ -95,6 +95,7 @@ function toast(msg, ms = 3200) {
   const t = $('#toast'); t.textContent = msg; t.classList.add('on');
   clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), ms);
 }
+function toastTutup() { const t = $('#toast'); if (t) t.classList.remove('on'); clearTimeout(toastT); }
 function busy(btn, on, txt) {
   if (!btn) return;
   if (on) { btn.dataset.h = btn.innerHTML; btn.disabled = true; btn.innerHTML = `<span class="spin"></span> ${esc(txt || 'Memproses…')}`; }
@@ -117,7 +118,7 @@ async function api(action, data = {}, opts = {}) {
     throw { message: e.name === 'AbortError' ? 'Server lambat merespons. Periksa sinyal lalu coba lagi.' : 'Tidak ada koneksi internet.', code: 'NET' };
   } finally { clearTimeout(to); }
   let j;
-  try { j = await res.json(); } catch (e) { throw { message: 'Respons server tidak terbaca. Pastikan URL Web App benar dan akses "Anyone".', code: 'BAD' }; }
+  try { j = await res.json(); } catch (e) { throw { message: 'Respons server tidak terbaca. Pastikan URL Web App benar dan akses "Anyone".', code: 'RESP' }; }
   if (!j.ok) {
     if (j.code === 'AUTH' && S.token) { keluarLokal('Sesi berakhir, silakan masuk lagi.'); }
     throw { message: j.error || 'Gagal.', code: j.code };
@@ -192,8 +193,9 @@ function panduanLokasi(code) {
     <li>Pada daftar, ketuk <b>Situs Web Safari</b> (atau <b>Safari</b>) → pilih <b>Saat Menggunakan App</b> dan aktifkan <b>Lokasi Tepat</b>.</li>
     <li>Di Safari: ketuk ikon <b>aA</b> di kolom alamat → <b>Pengaturan Situs Web</b> → <b>Lokasi</b> → <b>Izinkan</b>.</li>
     <li>Muat ulang halaman (atau tutup lalu buka lagi aplikasinya), lalu ketuk <b>Cek ulang</b>.</li></ol>`;
-  const and = `<ol><li>Ketuk ikon <b>gembok</b> di kolom alamat → <b>Izin</b> → <b>Lokasi</b> → <b>Izinkan</b>.</li>
-    <li>Pastikan <b>Lokasi/GPS</b> di panel notifikasi menyala dan mode <b>Akurasi tinggi</b>.</li><li>Muat ulang halaman lalu ketuk <b>Cek ulang</b>.</li></ol>`;
+  const and = `<ol><li>Ketuk <b>titik tiga (⋮)</b> di kanan atas → <b>Setelan</b> → <b>Setelan situs</b> → <b>Lokasi</b>. Cari situs ini lalu pilih <b>Izinkan</b> (jika ada di daftar <b>Diblokir</b>, ketuk lalu ubah ke Izinkan).</li>
+    <li>Jika halaman dibuka dari WhatsApp: ketuk ⋮ → <b>Buka di Chrome</b>, lalu ulangi langkah di atas.</li>
+    <li>Pastikan <b>Lokasi/GPS</b> di panel notifikasi menyala dan <b>Lokasi tepat</b> aktif untuk Chrome.</li><li>Muat ulang halaman lalu ketuk <b>Cek ulang</b>.</li></ol>`;
   const pc = `<ol><li>Klik ikon gembok/pengaturan di kolom alamat → izinkan <b>Lokasi</b>.</li><li>Muat ulang halaman.</li></ol>`;
   const cara = IS_IOS ? ios : IS_ANDROID ? and : pc;
   if (code === 1) return `<b>Izin lokasi ditolak.</b>${cara}`;
@@ -209,11 +211,69 @@ function peringatanBrowser() {
 }
 
 /* ---------- kamera selfie dalam aplikasi (sudut lebar) ---------- */
-let KAM = null;
-async function bukaKamera() {
-  if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) return $('#foto').click();
+let KAM = null, KAM_BUSY = false;
+const tunggu = ms => new Promise(r => setTimeout(r, ms));
+
+/** Membuka kamera depan. Mencoba tiga susunan syarat (dari yang terbaik ke yang paling longgar) dan berhenti menunggu setelah 20 detik. */
+async function bukaStream() {
+  const tries = [
+    { audio: false, video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 960 } } },
+    { audio: false, video: { facingMode: 'user' } },
+    { audio: false, video: true }
+  ];
+  let last = null;
+  for (const c of tries) {
+    let batal = false;
+    try {
+      const p = navigator.mediaDevices.getUserMedia(c);
+      return await new Promise((res, rej) => {
+        const t = setTimeout(() => { batal = true; rej({ name: 'Timeout', message: 'kamera tidak merespons 20 detik' }); }, 20000);
+        p.then(st => { clearTimeout(t); if (batal) st.getTracks().forEach(x => x.stop()); else res(st); }, e => { clearTimeout(t); rej(e); });
+      });
+    } catch (e) {
+      last = e; const n = e && e.name;
+      if (n === 'NotAllowedError' || n === 'PermissionDeniedError' || n === 'SecurityError' || n === 'Timeout') break;   // mencoba lagi tidak akan membantu
+    }
+  }
+  throw last || { name: 'Unknown' };
+}
+
+/** Mengubah galat kamera menjadi pesan dan langkah perbaikan yang bisa dipahami guru. */
+function infoKamera(e) {
+  const n = (e && e.name) || '';
+  if (n === 'NotAllowedError' || n === 'PermissionDeniedError' || n === 'SecurityError') {
+    return { kode: 'IZIN', judul: 'Izin kamera ditolak untuk situs ini.', langkah: IS_IOS
+      ? `<ol><li>Ketuk ikon <b>aA</b> di kolom alamat → <b>Pengaturan Situs Web</b> → <b>Kamera</b> → <b>Izinkan</b>.</li><li>Atau buka <b>Pengaturan → Safari → Kamera</b> → pilih <b>Tanya</b> atau <b>Izinkan</b>.</li><li>Muat ulang halaman, lalu ketuk <b>Ambil selfie</b>.</li></ol>`
+      : `<ol><li>Ketuk <b>titik tiga (⋮)</b> di kanan atas → <b>Setelan</b> → <b>Setelan situs</b> → <b>Kamera</b>. Cari situs ini lalu pilih <b>Izinkan</b>.</li><li>Jika halaman dibuka dari WhatsApp: ketuk ⋮ → <b>Buka di Chrome</b> dulu.</li><li>Muat ulang halaman, lalu ketuk <b>Ambil selfie</b>.</li></ol>` };
+  }
+  if (n === 'NotReadableError' || n === 'TrackStartError' || n === 'AbortError') return { kode: 'DIPAKAI', judul: 'Kamera tidak bisa dibuka.', langkah: 'Kamera mungkin sedang dipakai aplikasi lain (kamera, video call, WhatsApp). Tutup aplikasi itu lalu coba lagi.' };
+  if (n === 'NotFoundError' || n === 'DevicesNotFoundError' || n === 'OverconstrainedError') return { kode: 'TIDAKADA', judul: 'Kamera depan tidak ditemukan.', langkah: 'Coba tombol <b>Kamera bawaan HP</b> di bawah.' };
+  if (n === 'Timeout') return { kode: 'LAMBAT', judul: 'Kamera tidak merespons.', langkah: 'Tunggu sebentar lalu coba lagi, atau pakai tombol <b>Kamera bawaan HP</b> di bawah.' };
+  return { kode: 'LAIN', judul: 'Kamera langsung tidak bisa dipakai di sini.', langkah: 'Pakai tombol <b>Kamera bawaan HP</b> di bawah.' };
+}
+
+/** Catat galat ke sheet "Galat" (tanpa menunggu, tanpa mengganggu guru) supaya admin tahu penyebabnya di tiap HP. */
+function lapor(jenis, kode, detail) {
   try {
-    const st = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'user', width: { ideal: 1920 }, height: { ideal: 1440 } } });
+    if (!S.token) return;
+    api('lapor', { jenis, kode, detail: String(detail || '').slice(0, 280), perangkat: deviceLabel(), versi: CFG.VERSI }, { timeout: 15000 }).catch(() => {});
+  } catch (e) { /* abaikan */ }
+}
+
+function kameraGagal(e) {
+  kameraTutup();
+  const i = infoKamera(e);
+  if (S.ab) { S.ab.camErr = i; renderAbsen(); }
+  lapor('kamera', i.kode, ((e && e.name) || '') + ': ' + ((e && e.message) || ''));
+}
+
+async function bukaKamera() {
+  if (KAM_BUSY || KAM) return;
+  if (S.ab) S.ab.camErr = null;
+  if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) return kameraGagal({ name: 'Unsupported', message: 'getUserMedia tidak ada' });
+  KAM_BUSY = true; toast('Membuka kamera…', 1500);
+  try {
+    const st = await bukaStream();
     const tr = st.getVideoTracks()[0]; let zoom = null;
     try { const cp = tr.getCapabilities ? tr.getCapabilities() : {}; if (cp.zoom && cp.zoom.max > cp.zoom.min) zoom = cp.zoom; } catch (e) { /* tidak didukung */ }
     KAM = { st, tr, zoom };
@@ -225,33 +285,60 @@ async function bukaKamera() {
     document.body.appendChild(m);
     const v = $('#kamv'); v.srcObject = st; v.play().catch(() => {});
     if (zoom) { tr.applyConstraints({ advanced: [{ zoom: zoom.min }] }).catch(() => {}); $('#kamz').addEventListener('input', e => tr.applyConstraints({ advanced: [{ zoom: Number(e.target.value) }] }).catch(() => {})); }
-  } catch (e) { kameraTutup(); $('#foto').click(); }       // izin kamera ditolak / tidak ada → kamera bawaan HP
+  } catch (e) { toastTutup(); kameraGagal(e); } finally { KAM_BUSY = false; toastTutup(); }
 }
 function kameraTutup() { if (KAM) { KAM.st.getTracks().forEach(t => t.stop()); KAM = null; } const m = $('#kam'); if (m) m.remove(); }
+
+/** Foto sudah didapat (dari kamera dalam aplikasi atau kamera bawaan HP): kompres lalu simpan di data presensi. */
+async function terimaFoto(fileOrBlob) {
+  const a = S.ab; if (!a) return;
+  try {
+    a.foto = await kompres(fileOrBlob, Number(S.cfg && S.cfg.selfie_px) || 960, Number(S.cfg && S.cfg.selfie_kualitas) || 0.7);
+    a.err = ''; a.camErr = null; a.fotoErr = null; a.lewati = false;
+  } catch (er) {
+    a.fotoErr = { judul: 'Foto tidak bisa diproses.', langkah: er.message || 'Coba ambil ulang atau pakai tombol <b>Kamera bawaan HP</b>.' };
+    lapor('foto', 'PROSES', (er && er.detail) || (er && er.message));
+  }
+  renderAbsen();
+}
 async function kameraAmbil() {
   const v = $('#kamv'); if (!v || !v.videoWidth) return toast('Kamera belum siap, tunggu sebentar.');
   const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight; c.getContext('2d').drawImage(v, 0, 0);
   const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.92)); kameraTutup();
-  try { S.ab.foto = await kompres(blob, Number(S.cfg && S.cfg.selfie_px) || 960, Number(S.cfg && S.cfg.selfie_kualitas) || 0.7); S.ab.err = ''; } catch (er) { toast(er.message || 'Foto gagal diproses.'); }
-  renderAbsen();
+  if (!blob) { if (S.ab) S.ab.fotoErr = { judul: 'Foto gagal diambil.', langkah: 'Ketuk <b>Ambil selfie</b> lagi atau pakai <b>Kamera bawaan HP</b>.' }; return renderAbsen(); }
+  await terimaFoto(blob);
 }
 
 /* ---------- foto ---------- */
 async function kompres(file, max = 640, q = 0.6) {
-  const url = URL.createObjectURL(file);
+  let src = null, url = '', sw = 0, sh = 0;
   try {
-    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej({ message: 'Foto tidak bisa dibaca.' }); i.src = url; });
-    const sc = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
-    const w = Math.round(img.naturalWidth * sc), h = Math.round(img.naturalHeight * sc);
+    // createImageBitmap mengecilkan saat dekode, jadi foto 12-50 MP dari kamera bawaan tidak menghabiskan memori HP
+    if (window.createImageBitmap) {
+      try { src = await createImageBitmap(file, { imageOrientation: 'from-image', resizeWidth: max, resizeQuality: 'medium' }); } catch (e) { src = null; }
+    }
+    if (src) { sw = src.width; sh = src.height; }
+    else {
+      url = URL.createObjectURL(file);
+      src = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej({ message: 'Foto tidak bisa dibaca.' }); i.src = url; });
+      sw = src.naturalWidth; sh = src.naturalHeight;
+    }
+    if (!sw || !sh) throw { message: 'Foto kosong.' };
+    const sc = Math.min(1, max / Math.max(sw, sh));
+    const w = Math.max(1, Math.round(sw * sc)), h = Math.max(1, Math.round(sh * sc));
     const c = document.createElement('canvas'); c.width = w; c.height = h;
-    const x = c.getContext('2d'); x.drawImage(img, 0, 0, w, h);
+    const x = c.getContext('2d'); x.drawImage(src, 0, 0, w, h);
     const cap = `${fmtTgl(nowMs())} ${fmtJam(nowMs())}`;
     x.font = `600 ${Math.max(12, Math.round(w / 32))}px system-ui,sans-serif`;
     const pad = 6, tw = x.measureText(cap).width;
     x.fillStyle = 'rgba(0,0,0,.55)'; x.fillRect(0, h - (Math.round(w / 32) + pad * 2), tw + pad * 2, Math.round(w / 32) + pad * 2);
     x.fillStyle = '#fff'; x.textBaseline = 'bottom'; x.fillText(cap, pad, h - pad);
-    return c.toDataURL('image/jpeg', q);
-  } finally { URL.revokeObjectURL(url); }
+    const out = c.toDataURL('image/jpeg', q);
+    if (!out || out.indexOf('data:image/jpeg') !== 0 || out.length < 1500) throw { message: 'Hasil foto kosong.' };
+    return out;
+  } catch (e) {
+    throw { message: 'Foto tidak bisa diproses di HP ini. Ketuk <b>Ambil selfie</b> lagi atau pakai tombol <b>Kamera bawaan HP</b>.', detail: (e && e.message) || String(e) };
+  } finally { if (url) URL.revokeObjectURL(url); if (src && src.close) src.close(); }
 }
 
 async function kompresKotak(file, size = 256, q = 0.78) {
@@ -436,6 +523,7 @@ function htmlAkun() {
     <dl class="kv"><dt>Nama</dt><dd>${esc(u.nama)}</dd><dt>Jabatan</dt><dd>${esc(u.jabatan)}</dd><dt>Peran</dt><dd>${esc(u.role)}</dd><dt>Mode</dt><dd>${STANDALONE ? 'Aplikasi (Layar Utama)' : 'Browser'}</dd></dl></div>
     <div class="card"><button class="btn block soft" data-act="gantiPin">Ganti PIN</button>
     <button class="btn block ghost mt" data-act="tesLokasi">Tes lokasi &amp; GPS</button><div id="teslok"></div>
+    <button class="btn block ghost mt" data-act="tesKamera">Tes kamera &amp; selfie</button><div id="teskam"></div>
     <button class="btn block ghost mt" data-act="panduan">Cara pasang di layar utama</button>
     <button class="btn block danger mt" data-act="keluar">Keluar</button></div></div>
     <div class="page"><p class="small muted center">Versi ${esc(CFG.VERSI)} · ${esc(deviceLabel().split('|')[0])}</p></div>`;
@@ -467,6 +555,26 @@ async function simpanPin(btn) {
   try { await api('gantiPin', { pin_lama: l, pin_baru: b }); S.user.pin_diganti = true; closeModal(); toast('PIN berhasil diganti.'); }
   catch (e) { busy(btn, false); toast(e.message, 4000); }
 }
+async function tesKamera() {
+  const el = $('#teskam'); if (!el) return;
+  el.innerHTML = '<p class="small muted mt"><span class="spin"></span> Memeriksa kamera…</p>';
+  let izin = '';
+  try { if (navigator.permissions) izin = (await navigator.permissions.query({ name: 'camera' })).state; } catch (e) { /* tidak didukung */ }
+  if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) {
+    el.innerHTML = '<div class="alert warn mt">Browser ini tidak bisa membuka kamera langsung. Saat presensi, pakai tombol <b>Kamera bawaan HP</b>.</div>'; return;
+  }
+  try {
+    const st = await bukaStream(); const tr = st.getVideoTracks()[0];
+    const set = tr && tr.getSettings ? tr.getSettings() : {}; let zoom = 'tidak diketahui';
+    try { const cp = tr.getCapabilities ? tr.getCapabilities() : {}; zoom = cp.zoom ? 'ada' : 'tidak ada'; } catch (e) { /* abaikan */ }
+    st.getTracks().forEach(t => t.stop());
+    el.innerHTML = `<div class="alert ok mt"><b>Kamera berfungsi</b><br>Resolusi ${set.width || '?'}×${set.height || '?'} · izin kamera: ${esc(izin || 'tidak diketahui')} · zoom lebar: ${zoom}</div>`;
+  } catch (e) {
+    const i = infoKamera(e);
+    el.innerHTML = `<div class="alert bad mt"><b>${i.judul}</b><div class="small" style="margin-top:4px">${i.langkah}</div>Izin kamera: ${esc(izin || 'tidak diketahui')}</div>`;
+    lapor('tes-kamera', i.kode, ((e && e.name) || '') + ': ' + ((e && e.message) || ''));
+  }
+}
 async function tesLokasi(btn) {
   const el = $('#teslok'); el.innerHTML = '<p class="small muted mt"><span class="spin"></span> Mencari GPS…</p>';
   let izin = '';
@@ -493,7 +601,7 @@ function siapAbsen() {
   const a = S.ab; if (!a || a.sending) return false;
   const j = a.jenis;
   if (PERLU_LOK.includes(j) && !lokOk(a)) return false;
-  if (perluFoto(j) && !a.foto) return false;
+  if (perluFoto(j) && !a.foto && !a.lewati) return false;
   if (j !== 'Hadir' && j !== 'Pulang' && !a.ket.trim()) return false;
   if (j === 'Pulang' && !bisaPulang()) return false;
   return true;
@@ -554,10 +662,21 @@ function renderAbsen() {
       <p class="small muted" style="margin:6px 0 0">Pilih jam pelajaran tempat Anda masuk. Boleh masuk lebih dari sekali sehari (misalnya jam ke-1 lalu jam ke-8). Keterlambatan dihitung dari jam ini.</p></div>`);
   }
   if (KEG.includes(j)) cards.push(`<div class="card"><div class="step"><i>${++n}</i> Nama ${j.toLowerCase()}</div><input id="ket" class="inp" placeholder="${j === 'Ekskul' ? 'Contoh: Ekskul Pramuka' : 'Contoh: Bimbel Tahfidz'}" value="${esc(a.ket)}" autocomplete="off"><p class="small muted" style="margin:6px 0 0">${j} tidak terikat jam pelajaran; cukup tulis namanya.</p></div>`);
-  if (foto) cards.push(`<div class="card"><div class="step"><i class="${a.foto ? 'done' : 'todo'}">${a.foto ? '✓' : ++n}</i> Selfie</div>
-      <div class="selfie ${a.foto ? 'has' : ''}">${a.foto ? `<img src="${a.foto}" alt="Selfie Anda">` : `<div>${ICON.cam}<div class="small mt">Belum ada foto</div></div>`}</div>
-      <input id="foto" type="file" accept="image/*" capture="user" class="hide">
-      <button class="btn block ${a.foto ? 'ghost' : ''} mt" data-act="ambilFoto">${ICON.cam} ${a.foto ? 'Ulangi selfie' : 'Ambil selfie'}</button></div>`);
+  if (foto) {
+    const boleh = !S.cfg || S.cfg.selfie_boleh_lewati !== 'T';
+    const masalah = !!(a.camErr || a.fotoErr || a.kirimGagal);
+    const ok = !!a.foto || a.lewati;
+    const err = a.camErr || a.fotoErr;
+    cards.push(`<div class="card"><div class="step"><i class="${ok ? 'done' : 'todo'}">${ok ? '✓' : ++n}</i> Selfie</div>
+      <div class="selfie ${a.foto ? 'has' : ''}">${a.foto ? `<img src="${a.foto}" alt="Selfie Anda">` : `<div>${ICON.cam}<div class="small mt">${a.lewati ? 'Selfie dilewati' : 'Belum ada foto'}</div></div>`}</div>
+      <input id="foto" type="file" accept="image/*" capture="user" class="vh" tabindex="-1" aria-hidden="true">
+      ${err ? `<div class="alert bad mt"><b>${err.judul}</b><div class="small" style="margin-top:4px">${err.langkah}</div></div>` : ''}
+      <button class="btn block ${a.foto ? 'ghost' : ''} mt" data-act="ambilFoto">${ICON.cam} ${a.foto ? 'Ulangi selfie' : 'Ambil selfie'}</button>
+      <button class="btn block ghost sm mt" data-act="kameraBawaan">Pakai kamera bawaan HP</button>
+      ${a.lewati ? `<div class="alert warn mt small">Presensi akan dikirim <b>tanpa selfie</b> dan tercatat di log admin. <button class="btn sm ghost" data-act="batalLewati" style="margin-left:6px">Batalkan</button></div>`
+        : (masalah && !a.foto && boleh ? `<div class="alert warn mt small">Kamera tetap bermasalah? Presensi bisa dikirim tanpa selfie. Admin akan melihat catatannya di log.<button class="btn block soft mt" data-act="lewatiSelfie">Kirim tanpa selfie</button></div>` : '')}
+    </div>`);
+  }
   if (!lok) cards.push(`<div class="card"><label class="field" style="margin-top:0"><span>Keterangan ${esc(j)} (wajib)</span><textarea id="ket" class="inp" placeholder="${j === 'Sakit' ? 'Contoh: demam, istirahat di rumah' : j === 'Izin' ? 'Contoh: keperluan keluarga' : 'Contoh: mengikuti pelatihan di …'}">${esc(a.ket)}</textarea></label>
       <p class="small muted">Untuk ${esc(j)}, lokasi dan selfie tidak diwajibkan.</p></div>`);
   if (j === 'Pulang') cards.push('<div class="alert">Presensi pulang dicatat lengkap dengan jam, menit, dan detik. Jika Anda mengajar lagi setelah pulang, presensi masuk lagi lalu pulang lagi.</div>');
@@ -582,15 +701,37 @@ async function kirimAbsen() {
   const body = { jenis: a.jenis, keterangan: a.ket.trim(), perangkat: deviceLabel() };
   if (PERLU_LOK.includes(a.jenis)) Object.assign(body, { lat: a.pos.lat, lng: a.pos.lng, akurasi: a.pos.acc });
   if (a.jenis === 'Hadir') body.jam_ke = a.jamKe;
-  if (perluFoto(a.jenis)) body.foto = a.foto;
+  if (perluFoto(a.jenis)) {
+    if (a.foto) body.foto = a.foto;
+    else if (a.lewati) { body.lewati_selfie = true; body.alasan_selfie = (a.camErr && a.camErr.kode) || (a.fotoErr ? 'FOTO' : (a.kirimGagal ? 'UNGGAH' : 'KAMERA')); }
+  }
   a.sending = true; a.err = ''; renderAbsen();
+  const MAKS = 3; let ulang = false;
   try {
-    const r = await api('absen', body, { timeout: 60000 });
+    let r = null, e1 = null;
+    for (let i = 1; i <= MAKS; i++) {
+      const bt = $('#kirim'); if (bt && i > 1) bt.innerHTML = `<span class="spin"></span> Mengirim… (percobaan ${i} dari ${MAKS})`;
+      try { r = await api('absen', body, { timeout: 45000 }); e1 = null; break; }
+      catch (e) {
+        e1 = e;
+        // gangguan jaringan / server sibuk: ulangi otomatis (presensi ganda ditolak server, jadi aman)
+        if (!(e.code === 'NET' || e.code === 'RESP' || e.code === 'BUSY') || i === MAKS) break;
+        ulang = true; await tunggu(1500 * i);
+      }
+    }
+    if (e1) throw e1;
     S.today = (S.today || []).concat([r.rekam]); tutupAbsen(true); toast(`${lbl(r.rekam.jenis)} tercatat pukul ${r.rekam.jam} ✓`, 4500); render();
+    if (ulang) lapor('kirim', 'PULIH', 'berhasil setelah percobaan ulang');
   } catch (e) {
     a.sending = false;
-    if (e.code === 'DUP') { await segarkan(); tutupAbsen(true); render(); return toast(e.message, 5000); }
-    a.err = e.message; renderAbsen();
+    if (e.code === 'DUP') {
+      await segarkan(); tutupAbsen(true); render();
+      return toast(ulang ? 'Presensi Anda sudah tercatat ✓' : e.message, 5000);
+    }
+    const jaringan = e.code === 'NET' || e.code === 'RESP' || e.code === 'BUSY';
+    a.err = e.message + (a.foto && jaringan ? ' Foto Anda masih tersimpan, ketuk Kirim untuk mencoba lagi.' : '');
+    if (jaringan) { a.kirimGagal = true; lapor('kirim', e.code, e.message); }
+    renderAbsen();
     const sh = $('#sheet'); if (sh) sh.scrollTo({ top: sh.scrollHeight, behavior: 'smooth' });
   }
 }
@@ -700,7 +841,7 @@ function admLogTable() {
   const l = logFiltered();
   return `<table><thead><tr><th>Tanggal</th><th>Nama</th><th>Jenis</th><th>Keterangan</th><th>Jam</th><th>Jam ke</th><th>Status</th><th class="n">Jarak</th><th class="n">Akurasi</th><th></th></tr></thead><tbody>
     ${l.length ? l.map(r => `<tr><td>${esc(r.tanggal)}</td><td>${esc(r.nama)}</td><td>${esc(lbl(r.jenis))}</td><td>${esc(r.keterangan)}</td><td class="mono"><b>${esc(r.jam)}</b></td><td>${r.jenis === 'Hadir' ? esc(r.jam_ke) : ''}</td><td>${r.jenis === 'Hadir' ? esc(r.status) + (r.status === 'Terlambat' ? ' (' + esc(r.telat_menit) + 'm)' : '') : ''}</td><td class="n">${r.jarak !== '' ? esc(r.jarak) + ' m' : '-'}</td><td class="n">${r.akurasi !== '' ? '±' + esc(r.akurasi) + ' m' : '-'}</td>
-      <td style="white-space:nowrap">${r.foto ? `<button class="btn sm ghost" data-act="foto" data-id="${esc(r.id)}" style="padding:4px 8px">Foto</button> ` : ''}${canEdit() ? `<button class="btn sm ghost" data-act="edit" data-id="${esc(r.id)}" style="padding:4px 8px">Edit</button> <button class="btn sm ghost" data-act="hapus" data-id="${esc(r.id)}" style="padding:4px 8px;color:var(--danger)">Hapus</button>` : ''}</td></tr>`).join('') : '<tr><td colspan="10" class="center muted">Tidak ada data.</td></tr>'}</tbody></table>`;
+      <td style="white-space:nowrap">${r.tanpa_selfie ? '<span class="small" style="color:var(--warn);font-weight:600">Tanpa selfie</span> ' : ''}${r.foto ? `<button class="btn sm ghost" data-act="foto" data-id="${esc(r.id)}" style="padding:4px 8px">Foto</button> ` : ''}${canEdit() ? `<button class="btn sm ghost" data-act="edit" data-id="${esc(r.id)}" style="padding:4px 8px">Edit</button> <button class="btn sm ghost" data-act="hapus" data-id="${esc(r.id)}" style="padding:4px 8px;color:var(--danger)">Hapus</button>` : ''}</td></tr>`).join('') : '<tr><td colspan="10" class="center muted">Tidak ada data.</td></tr>'}</tbody></table>`;
 }
 async function muatLog() {
   const A = S.adm, f = A.logF; A.loading = true; A.log = null; admRender();
@@ -715,7 +856,7 @@ async function unduhLog(btn) {
   try {
     await loadXLSX();
     const rinci = l.map(x => [tglId(x.tanggal), namaHari(x.tanggal), x.nama, x.jabatan, lbl(x.jenis), x.jenis === 'Hadir' ? '' : (x.keterangan || ''), x.jam,
-      x.jenis === 'Hadir' ? x.jam_ke : '', x.jenis === 'Hadir' ? x.status : '', x.jenis === 'Hadir' ? x.telat_menit : '', x.jarak === '' ? '' : x.jarak, x.akurasi === '' ? '' : x.akurasi]);
+      x.jenis === 'Hadir' ? x.jam_ke : '', x.jenis === 'Hadir' ? x.status : '', x.jenis === 'Hadir' ? x.telat_menit : '', x.jarak === '' ? '' : x.jarak, x.akurasi === '' ? '' : x.akurasi, x.tanpa_selfie ? 'Dilewati' : (x.foto ? 'Ada' : '-')]);
     const g = {};
     l.forEach(x => {
       const k = x.tanggal + '|' + x.guru_id; const o = g[k] || (g[k] = { t: x.tanggal, nama: x.nama, jab: x.jabatan, masuk: '', pulang: '', sesi: 0, bimbel: [], lain: [] });
@@ -726,7 +867,7 @@ async function unduhLog(btn) {
     });
     const harian = Object.values(g).sort((a, b) => (a.t + a.nama) < (b.t + b.nama) ? -1 : 1).map(o => [tglId(o.t), namaHari(o.t), o.nama, o.jab, o.masuk, o.pulang, o.sesi, o.bimbel.join('; '), o.lain.join('; ')]);
     const f = S.adm.logF, wb = XLSX.utils.book_new();
-    const w1 = XLSX.utils.aoa_to_sheet([['Tanggal', 'Hari', 'Nama', 'Jabatan', 'Jenis', 'Keterangan', 'Jam (HH:MM:SS)', 'Jam ke', 'Status', 'Terlambat (menit)', 'Jarak (m)', 'Akurasi GPS (m)'], ...rinci]);
+    const w1 = XLSX.utils.aoa_to_sheet([['Tanggal', 'Hari', 'Nama', 'Jabatan', 'Jenis', 'Keterangan', 'Jam (HH:MM:SS)', 'Jam ke', 'Status', 'Terlambat (menit)', 'Jarak (m)', 'Akurasi GPS (m)', 'Selfie'], ...rinci]);
     w1['!cols'] = [{ wch: 12 }, { wch: 9 }, { wch: 36 }, { wch: 14 }, { wch: 11 }, { wch: 24 }, { wch: 15 }, { wch: 7 }, { wch: 13 }, { wch: 16 }, { wch: 10 }, { wch: 15 }];
     const w2 = XLSX.utils.aoa_to_sheet([['Tanggal', 'Hari', 'Nama', 'Jabatan', 'Masuk pertama', 'Pulang terakhir', 'Jumlah sesi mengajar', 'Bimbel / Ekskul', 'Izin / Sakit / Tugas luar'], ...harian]);
     w2['!cols'] = [{ wch: 12 }, { wch: 9 }, { wch: 36 }, { wch: 14 }, { wch: 14 }, { wch: 15 }, { wch: 20 }, { wch: 26 }, { wch: 28 }];
@@ -1025,6 +1166,7 @@ function admSetelan() {
     <div class="card"><h3>Selfie</h3>
     ${Y('selfie_wajib', 'Selfie saat masuk (mengajar / bimbel / ekskul)', 'Wajib', 'Tidak diminta')}
     ${Y('selfie_pulang', 'Selfie saat pulang', 'Wajib', 'Tidak diminta')}
+    ${Y('selfie_boleh_lewati', 'Guru boleh melewati selfie bila kamera HP bermasalah', 'Boleh (tercatat di log)', 'Tidak boleh', 'Tombol "Kirim tanpa selfie" hanya muncul setelah kamera gagal. Presensinya diberi tanda "Tanpa selfie" di Log.')}
     ${F('selfie_px', 'Ukuran foto (sisi terpanjang, piksel)', 'number', '960 ≈ 0,7 megapiksel. Lebih besar = lebih jelas tapi lebih berat (maks. 1600).')}
     ${F('selfie_kualitas', 'Kualitas JPEG (0.3–0.95)', 'number', '0.7 baik untuk wajah dan ringan.')}</div>
     <div class="card"><h3>Aturan waktu</h3>${F('toleransi_menit', 'Toleransi terlambat (menit)', 'number')}
@@ -1033,7 +1175,7 @@ function admSetelan() {
     ${canEdit() ? '<button class="btn block mt" data-act="simpanSetelan">Simpan setelan</button>' : '<p class="small muted">Hanya admin yang dapat mengubah setelan.</p>'}</div>`;
 }
 async function simpanSetelan(btn) {
-  const keys = ['lat', 'lng', 'radius', 'toleransi_lokasi', 'maks_akurasi', 'selfie_wajib', 'selfie_pulang', 'selfie_px', 'selfie_kualitas', 'toleransi_menit', 'mulai_absen', 'akhir_absen', 'sesi_hari', 'foto_hapus_hari', 'nama_instansi'];
+  const keys = ['lat', 'lng', 'radius', 'toleransi_lokasi', 'maks_akurasi', 'selfie_wajib', 'selfie_pulang', 'selfie_boleh_lewati', 'selfie_px', 'selfie_kualitas', 'toleransi_menit', 'mulai_absen', 'akhir_absen', 'sesi_hari', 'foto_hapus_hari', 'nama_instansi'];
   const nilai = {}; keys.forEach(k => { nilai[k] = $('#cf_' + k).value; });
   busy(btn, true, 'Menyimpan…');
   try { const r = await api('adminSetting', { nilai }); S.adm.cfg = r.config; toast('Setelan tersimpan.'); await segarkan(); } catch (e) { toast(e.message, 4500); }
@@ -1056,6 +1198,7 @@ const ACT = {
   cekLokasi: () => cekLokasi(),
   unduhRiwayat: b => unduhRiwayat(b), unduhLog: b => unduhLog(b),
   ambilFoto: () => bukaKamera(),
+  lewatiSelfie: () => { if (S.ab) { S.ab.lewati = true; renderAbsen(); } }, batalLewati: () => { if (S.ab) { S.ab.lewati = false; renderAbsen(); } }, tesKamera: () => tesKamera(),
   kameraAmbil: () => kameraAmbil(), kameraTutup: () => kameraTutup(), kameraBawaan: () => { kameraTutup(); $('#foto').click(); },
   kirim: () => kirimAbsen(),
   tutupAbsen: () => tutupAbsen(),
@@ -1095,8 +1238,8 @@ document.addEventListener('input', e => {
 document.addEventListener('change', async e => {
   const t = e.target;
   if (t.id === 'foto' && t.files && t.files[0]) {
-    try { S.ab.foto = await kompres(t.files[0], Number(S.cfg && S.cfg.selfie_px) || 960, Number(S.cfg && S.cfg.selfie_kualitas) || 0.7); S.ab.err = ''; } catch (er) { toast(er.message || 'Foto gagal diproses.'); }
-    renderAbsen();
+    const f = t.files[0]; t.value = '';           // supaya memilih foto yang sama lagi tetap memicu event
+    if (S.ab) await terimaFoto(f);
   }
   else if (t.id === 'pfoto' && t.files && t.files[0]) simpanProfil(t.files[0]);
   else if (t.id === 'impfile' && t.files && t.files[0]) bacaFileImpor(t.files[0]);

@@ -22,6 +22,7 @@ button,input,select,textarea{font:inherit;color:inherit}
 img{max-width:100%}
 .boot{display:grid;place-items:center;min-height:80vh;color:var(--muted);gap:6px;text-align:center}
 .hide{display:none!important}
+.vh{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden;clip:rect(0 0 0 0);pointer-events:none}
 .muted{color:var(--muted)} .small{font-size:.85rem} .center{text-align:center} .mt{margin-top:14px} .mt2{margin-top:24px}
 .row{display:flex;gap:10px;align-items:center} .grow{flex:1;min-width:0} .wrap{flex-wrap:wrap} .between{justify-content:space-between}
 .mono{font-variant-numeric:tabular-nums}
